@@ -649,8 +649,11 @@ public sealed class LinkController : INotifyPropertyChanged
         if (Client is not { } c) return;
         try
         {
-            var page = await c.MediaAsync(MediaKind.Image, 0, 3, recent: true);
-            if (Client == c) Recent = page.Items;
+            // 多要几张，按和相册窗口一样的日期（拍摄 → 修改 → 加入）重排：
+            // 旧版手机只按「拍摄，没有就加入」排，刚从微信存的旧图会占满前三张
+            var page = await c.MediaAsync(MediaKind.Image, 0, 12, recent: true);
+            if (Client == c)
+                Recent = page.Items.OrderByDescending(i => i.CapturedDate).ThenByDescending(i => i.Id).Take(3).ToList();
         }
         catch { /* 下次再说 */ }
     }

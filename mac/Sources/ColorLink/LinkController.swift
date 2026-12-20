@@ -527,8 +527,12 @@ final class LinkController: ObservableObject {
 
     func refreshRecent() async {
         guard let c = client else { return }
-        if let page = try? await c.media(kind: .image, offset: 0, limit: 3, recent: true), client === c {
-            recent = page.items
+        // 多要几张，按和相册一样的日期（拍摄 → 修改 → 加入）重排：
+        // 旧版手机只按「拍摄，没有就加入」排，刚从微信存的旧图会占满前三张
+        if let page = try? await c.media(kind: .image, offset: 0, limit: 12, recent: true), client === c {
+            recent = Array(page.items.sorted {
+                ($0.capturedDate, $0.id) > ($1.capturedDate, $1.id)
+            }.prefix(3))
         }
     }
 

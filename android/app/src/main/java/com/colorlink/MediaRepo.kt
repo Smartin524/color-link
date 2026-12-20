@@ -80,17 +80,20 @@ class MediaRepo(context: Context) {
 
     /**
      * 按加入相册的时间排（相册列表和增量同步都靠这个顺序）。
-     * recent：Mac 面板上的「最近照片」，按拍摄时间排，没有拍摄时间的（存下来的网络图片）按加入时间。
-     * 只按加入时间的话，从云端恢复或还原的一批旧照片会全挤到最前面
+     * recent：电脑面板上的「最近照片」，和电脑相册一样按「拍摄时间 → 修改时间 → 加入时间」排。
+     * 只按加入时间的话，从云端恢复的旧照片、刚从微信存下来的旧图会全挤到最前面
      */
     fun list(kind: Kind, offset: Int, limit: Int, recent: Boolean = false): JSONObject {
         val items = JSONArray()
         if (recent && kind != Kind.AUDIO) {
-            // 两种顺序各取前 offset + limit 项，按「拍摄时间，没有就用加入时间」合起来再排
+            // 三种顺序各取前 offset + limit 项，合起来按同一个日期再排
             val n = offset + limit
-            (query(kind, MediaColumns.DATE_TAKEN, 0, n) + query(kind, MediaColumns.DATE_ADDED, 0, n))
+            (query(kind, MediaColumns.DATE_TAKEN, 0, n) + query(kind, MediaColumns.DATE_MODIFIED, 0, n) +
+                query(kind, MediaColumns.DATE_ADDED, 0, n))
                 .distinctBy { it.getLong("id") }
-                .sortedByDescending { it.optLong("taken", 0).takeIf { t -> t > 0 } ?: it.optLong("added") }
+                .sortedByDescending { o ->
+                    listOf(o.optLong("taken", 0), o.optLong("modified", 0), o.optLong("added", 0)).firstOrNull { it > 0 } ?: 0
+                }
                 .drop(offset).take(limit)
                 .forEach(items::put)
         } else {
