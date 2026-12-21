@@ -149,7 +149,9 @@ sealed class Platform : IPlatform
             if (image is not null && File.Exists(image)) b.SetInlineImage(new Uri(image));
             if (reveal is { Count: > 0 }) b.AddArgument("reveal", string.Join('|', reveal));
             if (tag is not null) b.SetTag(tag.Length > 64 ? tag[..64] : tag);
-            AppNotificationManager.Default.Show(b.BuildNotification());
+            var notification = b.BuildNotification();
+            notification.SuppressDisplay = FullScreen.IsActive();
+            AppNotificationManager.Default.Show(notification);
         }
         catch (Exception e)
         {

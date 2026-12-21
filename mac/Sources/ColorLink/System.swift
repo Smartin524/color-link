@@ -76,13 +76,35 @@ enum Notifier {
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
+    // 只读取前台应用的可见窗口几何信息，不抓屏，也不轮询。
+    @MainActor
+    static func isFullScreen() -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                       kCGNullWindowID) as? [[String: Any]] else { return false }
+        let displays = NSScreen.screens.compactMap { screen -> CGRect? in
+            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+            else { return nil }
+            return CGDisplayBounds(id)
+        }
+        return windows.contains { window in
+            guard window[kCGWindowOwnerPID as String] as? pid_t == front.processIdentifier,
+                  window[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+            return displays.contains { frame.contains($0) }
+        }
+    }
+
     /// reveal：点通知时在 Finder 里显示这些文件
+    @MainActor
     static func post(title: String, body: String, image: URL? = nil, reveal: [URL] = [], id: String = UUID().uuidString) {
         guard available else {
             print("[通知] \(title)：\(body)")
             return
         }
         let content = UNMutableNotificationContent()
+        if isFullScreen() { content.interruptionLevel = .passive }
         content.title = title
         content.body = body
         if !reveal.isEmpty { content.userInfo = ["reveal": reveal.map(\.path)] }
@@ -103,7 +125,8 @@ enum Notifier {
             willPresent notification: UNNotification,
             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
         ) {
-            completionHandler([.banner, .sound])
+            let quiet = notification.request.content.interruptionLevel == .passive
+            completionHandler(quiet ? [.list] : [.banner, .sound])
         }
 
         func userNotificationCenter(
