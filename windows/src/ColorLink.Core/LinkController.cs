@@ -58,6 +58,7 @@ public sealed class LinkController : INotifyPropertyChanged
         _autoCopyScreenshots = _settings.GetBool("autoCopyScreenshots", true);
         _mirrorNotifications = _settings.GetBool("mirrorNotifications", true);
         _autoCopyCodes = _settings.GetBool("autoCopyCodes", true);
+        _quietNotifications = _settings.GetBool("quietNotifications", false);
 
         // 没连上手机也能翻本机保存的相册
         if (PairedStore.All().FirstOrDefault() is { } p) UseLibrary(p.DeviceId);
@@ -194,6 +195,14 @@ public sealed class LinkController : INotifyPropertyChanged
     {
         get => _autoCopyCodes;
         set { if (Set(ref _autoCopyCodes, value)) _settings.SetBool("autoCopyCodes", value); }
+    }
+
+    bool _quietNotifications;
+    /// <summary>不弹提醒：通知不弹横幅、不出声，直接进通知中心</summary>
+    public bool QuietNotifications
+    {
+        get => _quietNotifications;
+        set { if (Set(ref _quietNotifications, value)) _settings.SetBool("quietNotifications", value); }
     }
 
     /// <summary>发现变化、配对完成、电脑唤醒时调用，打断正在进行的等待。</summary>
@@ -933,7 +942,7 @@ public sealed class LinkController : INotifyPropertyChanged
             $"状态：{State} {StateDetail}",
             $"手机：{Device?.Name ?? "未配对"} {Client?.Endpoint}",
             $"手机信息：{(Info is { } i ? $"{i.Model} / Android {i.Android} / 电量 {i.Battery ?? -1}%" : "无")}",
-            $"设置：截图自动复制={AutoCopyScreenshots} 同步通知={MirrorNotifications} 验证码自动复制={AutoCopyCodes}",
+            $"设置：截图自动复制={AutoCopyScreenshots} 同步通知={MirrorNotifications} 验证码自动复制={AutoCopyCodes} 不弹提醒={QuietNotifications}",
         };
         var files = new List<string>();
         if (Client is { } c)

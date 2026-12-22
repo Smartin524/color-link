@@ -55,6 +55,7 @@ public partial class App : Application
 
         Platform.SetUpNotifications();
         _link = new LinkController(Platform);
+        Platform.Quiet = () => _link.QuietNotifications;
         _tray = new TrayIcon();
         _tray.LeftClick += () =>
         {
@@ -127,6 +128,7 @@ public partial class App : Application
         items.Add(new("截图自动复制到剪贴板", () => Link.AutoCopyScreenshots = !Link.AutoCopyScreenshots, Link.AutoCopyScreenshots));
         items.Add(new("同步通知", () => Link.MirrorNotifications = !Link.MirrorNotifications, Link.MirrorNotifications));
         items.Add(new("短信验证码自动复制", () => Link.AutoCopyCodes = !Link.AutoCopyCodes, Link.AutoCopyCodes, Enabled: Link.MirrorNotifications));
+        items.Add(new("不弹提醒", () => Link.QuietNotifications = !Link.QuietNotifications, Link.QuietNotifications));
         items.Add(new("开机自启", () => Toggle(() => Autostart.Enabled = !Autostart.Enabled), Autostart.Enabled));
         items.Add(new("右键「发送到」菜单", () => Toggle(() => SendToShortcut.Enabled = !SendToShortcut.Enabled), SendToShortcut.Enabled));
         items.Add(TrayIcon.MenuItem.Separator);
