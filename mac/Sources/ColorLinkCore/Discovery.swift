@@ -96,6 +96,7 @@ public final class PhoneBrowser: @unchecked Sendable {
     }
 }
 
+/// 只让第一次调用生效：连接成功、失败、超时会抢着回调，continuation 只能 resume 一次
 final class Once: @unchecked Sendable {
     private var done = false
     private let lock = NSLock()

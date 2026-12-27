@@ -3,20 +3,34 @@ import CoreBluetooth
 import ServiceManagement
 import UserNotifications
 
-/// 开机自启（系统设置 → 通用 → 登录项）。第一次运行时默认打开，之后以用户在「⋯」菜单里的选择为准。
+/// 开机自启（系统设置 → 通用 → 登录项）。默认打开，之后以用户在「⋯」菜单里的选择为准。
 @MainActor
 enum LoginItem {
     static var enabled: Bool { SMAppService.mainApp.status == .enabled }
 
-    /// 第一次运行时注册一次；用户之后关掉了就不再自作主张打开
-    static func enableOnFirstRun() {
-        AppLog.write("开机自启状态：\(enabled ? "已打开" : "未打开")（\(SMAppService.mainApp.status.rawValue)）")
-        guard !UserDefaults.standard.bool(forKey: "loginItemConfigured") else { return }
+    /// 用户在菜单里的选择，没选过就是打开
+    private static var wanted: Bool {
+        get { UserDefaults.standard.object(forKey: "loginItemWanted") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "loginItemWanted") }
+    }
+
+    /// 每次启动检查一遍：重装 App 或系统更新后，系统里的登记可能会丢（状态变成 notFound），丢了就补上。
+    /// 用户在菜单里关掉的，或者在系统设置里关掉的（requiresApproval / notRegistered），都不去动。
+    static func restoreIfNeeded() {
+        let status = SMAppService.mainApp.status
+        AppLog.write("开机自启状态：\(enabled ? "已打开" : "未打开")（\(status.rawValue)）")
+        let firstRun = !UserDefaults.standard.bool(forKey: "loginItemConfigured")
         UserDefaults.standard.set(true, forKey: "loginItemConfigured")
-        set(true)
+        guard wanted, !enabled, firstRun || status == .notFound else { return }
+        apply(true)
     }
 
     static func set(_ on: Bool) {
+        wanted = on
+        apply(on)
+    }
+
+    private static func apply(_ on: Bool) {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
             AppLog.write("开机自启：\(on ? "打开" : "关闭")，状态 \(SMAppService.mainApp.status.rawValue)")

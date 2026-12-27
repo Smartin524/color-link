@@ -56,55 +56,43 @@ public enum AppDirs {
     }
 }
 
-/// 缩略图两级缓存：内存 + 磁盘。同一张图同时被请求多次时只发一次网络请求。
+/// 缩略图的磁盘缓存（解码好的图在内存里另有一份，见 App 里的 ThumbImages）。同一张图同时被请求多次时只发一次网络请求。
 public actor ThumbnailCache {
     private let dir: URL
-    private let memory = NSCache<NSString, NSData>()
     private var inflight: [String: Task<Data?, Never>] = [:]
 
     public init(deviceId: String) {
         dir = AppDirs.library(deviceId).appendingPathComponent("thumbs")
-        // 旧版存在「缓存」里，搬过来，不用重新下载
-        let old = AppDirs.caches.appendingPathComponent("thumbs/\(deviceId)")
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: dir.path), fm.fileExists(atPath: old.path) {
-            try? fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? fm.moveItem(at: old, to: dir)
-        }
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        memory.countLimit = 2000
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
+
+    private nonisolated func file(_ item: MediaItem) -> URL { dir.appendingPathComponent(item.cacheKey + ".jpg") }
 
     /// 只读本机保存的（手机没连上时用）
     public nonisolated func stored(_ item: MediaItem) -> Data? {
-        try? Data(contentsOf: dir.appendingPathComponent(item.cacheKey + ".jpg"))
+        try? Data(contentsOf: file(item))
     }
 
-    /// Quick Look can display the existing thumbnail file immediately, without copying it.
-    public nonisolated func storedURL(_ item: MediaItem) -> URL? {
-        let url = dir.appendingPathComponent(item.cacheKey + ".jpg")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
+    /// 本机存着的缩略图文件，快速预览直接用它，不用另存一份
+    public nonisolated func storedURL(_ item: MediaItem) -> URL? { has(item) ? file(item) : nil }
 
     /// 本机是否已经存了这张缩略图
     public nonisolated func has(_ item: MediaItem) -> Bool {
-        FileManager.default.fileExists(atPath: dir.appendingPathComponent(item.cacheKey + ".jpg").path)
+        FileManager.default.fileExists(atPath: file(item).path)
     }
 
-    /// 后台补齐用：只存到磁盘，不占内存缓存。返回是否成功
+    /// 后台补齐用：只存到磁盘。返回是否成功
     public nonisolated func prefetch(_ item: MediaItem, client: PhoneClient) async -> Bool {
-        let file = dir.appendingPathComponent(item.cacheKey + ".jpg")
-        if FileManager.default.fileExists(atPath: file.path) { return true }
+        if has(item) { return true }
         guard let d = try? await client.thumbnail(item) else { return false }
-        return (try? d.write(to: file, options: .atomic)) != nil
+        return (try? d.write(to: file(item), options: .atomic)) != nil
     }
 
     public func data(for item: MediaItem, client: PhoneClient) async -> Data? {
         let key = item.cacheKey
-        if let d = memory.object(forKey: key as NSString) { return d as Data }
         if let t = inflight[key] { return await t.value }
 
-        let file = dir.appendingPathComponent(key + ".jpg")
+        let file = file(item)
         let task = Task.detached(priority: .userInitiated) { () -> Data? in
             if let d = try? Data(contentsOf: file) { return d }
             guard let d = try? await client.thumbnail(item) else { return nil }
@@ -112,15 +100,12 @@ public actor ThumbnailCache {
             return d
         }
         inflight[key] = task
-        let d = await task.value
-        inflight[key] = nil
-        if let d { memory.setObject(d as NSData, forKey: key as NSString) }
-        return d
+        defer { inflight[key] = nil }
+        return await task.value
     }
 
     public func clearDisk() {
         try? FileManager.default.removeItem(at: dir)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        memory.removeAllObjects()
     }
 }

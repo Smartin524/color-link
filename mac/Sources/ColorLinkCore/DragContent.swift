@@ -5,13 +5,8 @@ public enum DragContent {
     /// 拖的东西里有没有能发给手机的：普通文件或图片数据。只拖了文件夹（包括 .app 这类包）就不弹面板，
     /// 因为文件夹不会被发送。
     public static func hasSendableContent(_ pb: NSPasteboard) -> Bool {
-        let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        if !urls.isEmpty {
-            return urls.contains { url in
-                let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
-                return v?.isDirectory != true && v?.isPackage != true
-            }
-        }
+        let urls = fileURLs(pb)
+        if !urls.isEmpty { return urls.contains(where: isPlainFile) }
         // 没有文件，只有图片数据（例如从浏览器拖图片）
         let imageTypes: Set<NSPasteboard.PasteboardType> = [.png, .tiff, NSPasteboard.PasteboardType("public.jpeg")]
         return (pb.types ?? []).contains(where: imageTypes.contains)
@@ -22,12 +17,17 @@ public enum DragContent {
     /// 直接读系统的拖拽剪贴板：从 Finder 拖的每个文件都在这里，路径准确。
     /// （SwiftUI 交给 onDrop 的 NSItemProvider 会把图片文件当成“图片”而不是“文件”，取不到路径。）
     public static func files(_ pb: NSPasteboard) -> [URL] {
-        let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         var seen = Set<String>()
-        return urls.filter { url in
-            let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
-            return v?.isDirectory != true && v?.isPackage != true && seen.insert(url.standardizedFileURL.path).inserted
-        }
+        return fileURLs(pb).filter { isPlainFile($0) && seen.insert($0.standardizedFileURL.path).inserted }
+    }
+
+    private static func fileURLs(_ pb: NSPasteboard) -> [URL] {
+        pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
+    private static func isPlainFile(_ url: URL) -> Bool {
+        let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+        return v?.isDirectory != true && v?.isPackage != true
     }
 
     /// 没有文件、只有图片数据时（从浏览器、「照片」等处拖图）：每张存成一个临时文件再发。

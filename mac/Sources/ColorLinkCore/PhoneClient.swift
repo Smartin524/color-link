@@ -148,7 +148,7 @@ public final class PhoneClient: @unchecked Sendable {
         return try JSONDecoder().decode(MediaPage.self, from: data)
     }
 
-    /// Bounded metadata probe: no full-resolution decoding or original-file download.
+    /// 只取文件开头 256 KB，够读出 EXIF，不用下载整张原图
     public func captureDateHeader(_ item: MediaItem) async throws -> Data {
         let limit = 256 * 1024
         var req = request(url("api/file", ["kind": item.kind.rawValue, "id": "\(item.id)"]), timeout: 10)
@@ -250,13 +250,12 @@ public final class PhoneClient: @unchecked Sendable {
     }
 
     /// 把文件发到手机。图片存进手机相册的 Pictures/ColorLink，其他文件存进 Download/ColorLink。
-    @discardableResult
     /// batch：一次发送的多个文件共用一个批次号，手机收完最后一个（index == count - 1）才提示「已收到 N 个文件」
-    public func upload(file: URL, name: String? = nil, batch: (id: String, index: Int, count: Int)? = nil,
+    @discardableResult
+    public func upload(file: URL, batch: (id: String, index: Int, count: Int)? = nil,
                        progress: (@MainActor @Sendable (Int64) -> Void)? = nil) async throws -> MediaItem? {
-        let fileName = name ?? file.lastPathComponent
         let mime = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-        var query = ["name": fileName, "mime": mime]
+        var query = ["name": file.lastPathComponent, "mime": mime]
         if let batch {
             query["batch"] = batch.id
             query["index"] = "\(batch.index)"
@@ -306,16 +305,13 @@ public final class PhoneClient: @unchecked Sendable {
         return id
     }()
 
-    public func confirm(_ receipt: String?, success: Bool) async {
+    /// 回执：告诉手机分享的东西收没收到。旧版手机不带 receipt，什么都不用做
+    public func confirm(_ receipt: String?, success: Bool) async throws {
         guard let receipt else { return }
         var req = request(url("api/receipt", ["id": receipt, "ok": String(success)]), timeout: 5)
         req.httpMethod = "POST"
-        do {
-            let (_, response) = try await session.data(for: req)
-            try Self.check(response)
-        } catch {
-            NSLog("分享回执发送失败：%@", error.localizedDescription)
-        }
+        let (_, response) = try await session.data(for: req)
+        try Self.check(response)
     }
 
     /// 订阅手机事件（SSE）。连接断开时以错误结束，由调用方负责重连。

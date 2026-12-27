@@ -78,23 +78,22 @@ struct PanelView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 if let subtitle {
-                    Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    // 平时一行（电量）；失败原因可能要两行
+                    Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 4)
             if !ui.dropMode {
                 if link.isConnected {
                     dndButton
-                    Button {
+                    GlassButton(symbol: "photo.on.rectangle", help: "打开相册") {
                         close()
                         Windows.shared.showGallery()
-                    } label: {
-                        GlassIcon(symbol: "photo.on.rectangle")
                     }
-                    .buttonStyle(.plain)
-                    .help("打开相册")
                 }
-                moreMenu
+                // 弹出系统原生菜单。不用 SwiftUI 的 Menu：它会剥掉标签上的玻璃效果
+                GlassButton(symbol: "ellipsis", help: "更多", action: showMoreMenu)
             }
         }
     }
@@ -103,31 +102,13 @@ struct PanelView: View {
     private var dndButton: some View {
         let mode = link.dnd
         let on = mode?.isOn == true
-        return Button {
+        return GlassButton(symbol: on ? "moon.fill" : "moon",
+                           help: mode.map { $0.isOn ? "免打扰：\($0.title)" : "免打扰" } ?? "需要手机开通知使用权",
+                           tint: on ? .accentColor : .primary) {
             Task { await link.toggleDnd() }
-        } label: {
-            Image(systemName: on ? "moon.fill" : "moon")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(on ? Color.accentColor : .primary)
-                .frame(width: 22, height: 22)
-                .contentShape(Circle())
-                .glassEffect(.regular.interactive(), in: .circle)
         }
-        .buttonStyle(.plain)
         .disabled(mode == nil)
         .opacity(mode == nil ? 0.4 : 1)
-        .help(mode.map { $0.isOn ? "免打扰：\($0.title)" : "免打扰" } ?? "需要手机开通知使用权")
-    }
-
-    /// 「⋯」：圆形区域整体可点击，避免 plain 按钮只有中间的符号响应。
-    /// 和相册按钮同款的玻璃圆形按钮，点击弹出系统原生菜单
-    /// （SwiftUI 的 Menu 会剥掉标签上的玻璃效果，所以不用它）
-    private var moreMenu: some View {
-        Button(action: showMoreMenu) {
-            GlassIcon(symbol: "ellipsis")
-        }
-        .buttonStyle(.plain)
-        .help("更多")
     }
 
     private func showMoreMenu() {
@@ -145,7 +126,7 @@ struct PanelView: View {
         toggle("开机自启", LoginItem.enabled) { LoginItem.set($0) }
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(title: "配对手机…") { close(); Windows.shared.showPair() })
-        if link.device != nil || link.library != nil {
+        if link.device != nil {
             menu.addItem(ClosureMenuItem(title: "取消配对") { link.forget() })
         }
         menu.addItem(.separator())
@@ -159,14 +140,17 @@ struct PanelView: View {
         case .searching, .retrying: "手机未连接"
         case .needsPairing: "待配对"
         case .connecting: "正在连接"
-        case .connected(let name): name.contains("Find X9 Ultra") ? "Find X9 Ultra" : name
+        case .connected(let name): shortPhoneName(name)
         case .paused: "已暂停"
         }
     }
 
-    /// 接收期间优先显示下载进度，完成后恢复电量。
+    /// 平时是电量；正在接收文件、刚才的操作失败了、连不上要处理时，先说这些
     private var subtitle: String? {
         if let percent = link.receivingPercent { return "正在接收文件 \(percent)%" }
+        if let notice = link.notice { return notice }
+        if let problem = link.problem { return problem.rawValue }
+        if case .needsPairing(let name) = link.state { return "发现 \(shortPhoneName(name))，在「⋯」里配对" }
         guard link.isConnected, let info = link.info, let battery = info.battery else { return nil }
         return "\(battery)%\(info.charging == true ? " · 充电中" : "")"
     }
@@ -179,8 +163,9 @@ struct PhotoStrip: View {
     var body: some View {
         HStack(spacing: 6) {
             ForEach(link.recent) { RecentThumb(item: $0) }
-            if link.recent.isEmpty {
-                Color.clear.frame(maxWidth: .infinity, minHeight: 70)
+            // 还没取到、或手机上不满三张时用空格子占位
+            ForEach(link.recent.count..<3, id: \.self) { _ in
+                RoundedRectangle(cornerRadius: 8).fill(.gray.opacity(0.13)).frame(width: 70, height: 70)
             }
         }
         .padding(5)
@@ -188,47 +173,25 @@ struct PhotoStrip: View {
     }
 }
 
-/// 已经下载到这台 Mac 的照片：左上角一个小对勾
-struct DownloadedMark: View {
-    let size: CGFloat
-
-    var body: some View {
-        Image(systemName: "checkmark.circle.fill")
-            .font(.system(size: size, weight: .semibold))
-            .symbolRenderingMode(.palette)
-            .foregroundStyle(.white, .black.opacity(0.45))
-            .shadow(color: .black.opacity(0.3), radius: 1)
-            .padding(4)
-            .help("已下载到这台 Mac")
-    }
-}
-
 /// 一张最近照片：悬停时上半是“下载”（存到「文稿/Colorlink」），下半是“复制”（原图放进剪贴板）
 struct RecentThumb: View {
     let item: MediaItem
     @EnvironmentObject var link: LinkController
-    @State private var image: NSImage?
     @State private var hovering = false
     @State private var state: ActionState = .idle
 
     enum ActionState: Equatable { case idle, working, done(String), failed }
 
     var body: some View {
-        Color.gray.opacity(0.15)
+        MediaThumb(item: item, markSize: 12)
             .frame(width: 70, height: 70)
-            .overlay {
-                if let image { Image(nsImage: image).resizable().scaledToFill() }
-            }
-            .overlay(alignment: .topLeading) {
-                if link.isDownloaded(item) { DownloadedMark(size: 12) }
-            }
             .overlay {
                 switch state {
                 case .idle where hovering:
                     VStack(spacing: 0) {
-                        half("下载", "arrow.down.circle") { await link.saveToPictures(item) ? "已存" : nil }
+                        half("下载", "arrow.down.circle") { await link.save([item]) ? "已存" : nil }
                         Rectangle().fill(.white.opacity(0.25)).frame(height: 0.5)
-                        half("复制", "doc.on.doc") { await link.copyToClipboard(item) ? "已复制" : nil }
+                        half("复制", "doc.on.doc") { await link.copyToClipboard([item]) ? "已复制" : nil }
                     }
                 case .idle: EmptyView()
                 case .working: badge(nil, nil)
@@ -241,11 +204,6 @@ struct RecentThumb: View {
             .contentShape(RoundedRectangle(cornerRadius: 8))
             .onHover { hovering = $0 }
             .help(item.name)
-            .task(id: link.mediaKey(item)) {
-                image = nil
-                guard let c = link.client, let cache = link.thumbs else { return }
-                if let d = await cache.data(for: item, client: c), !Task.isCancelled { image = NSImage(data: d) }
-            }
     }
 
     /// 半边按钮：悬停的那半边颜色更深，提示点下去是哪个
@@ -293,16 +251,38 @@ private struct HalfButton: View {
     }
 }
 
-
-/// 面板右上角的小圆玻璃按钮图标（相册、更多）
-private struct GlassIcon: View {
+/// 面板右上角的小圆玻璃按钮（免打扰、相册、更多）。整个圆都能点，不只是中间的符号
+private struct GlassButton: View {
     let symbol: String
+    let help: String
+    var tint: Color = .primary
+    let action: () -> Void
 
     var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 10, weight: .medium))
-            .frame(width: 22, height: 22)
-            .contentShape(Circle())
-            .glassEffect(.regular.interactive(), in: .circle)
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 22, height: 22)
+                .contentShape(Circle())
+                .glassEffect(.regular.interactive(), in: .circle)
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
+}
+
+/// 用闭包响应的菜单项
+private final class ClosureMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(title: String, action handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    @objc private func fire() { handler() }
 }

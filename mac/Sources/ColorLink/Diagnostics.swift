@@ -13,10 +13,10 @@ extension LinkController {
         var summary = [
             "导出时间：\(Date())",
             "macOS：\(ProcessInfo.processInfo.operatingSystemVersionString)",
-            "状态：\(state)",
+            "状态：\(state)\(problem.map { "（\($0.rawValue)）" } ?? "")",
             "手机：\(device?.name ?? "未配对") \(client?.endpoint.description ?? "")",
             "手机信息：\(info.map { "\($0.model) / Android \($0.android) / 电量 \($0.battery ?? -1)%" } ?? "无")",
-            "设置：截图自动复制=\(autoCopyScreenshots) 同步短信=\(mirrorNotifications) 验证码自动复制=\(autoCopyCodes)",
+            "设置：截图自动复制=\(autoCopyScreenshots) 同步通知=\(mirrorNotifications) 验证码自动复制=\(autoCopyCodes)",
         ]
         if let c = client {
             do {

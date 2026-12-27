@@ -1,7 +1,7 @@
 import AppKit
 import Quartz
 
-/// A temporary Quick Look session. Releasing Space invalidates even an unfinished download.
+/// 按住空格的快速预览：松手就收起，原图还没下完也一起取消
 @MainActor
 final class HoldPreview: NSObject, @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate {
     static let shared = HoldPreview()
@@ -32,7 +32,7 @@ final class HoldPreview: NSObject, @preconcurrency QLPreviewPanelDataSource, @pr
             guard let self, self.active else { return event }
             if event.keyCode == 49 {
                 if event.type == .keyUp { self.end() }
-                return nil // Ignore key-repeat while held, including after Quick Look takes focus.
+                return nil // 按住时系统会连发按键，预览面板拿到焦点后也一样，都吞掉
             }
             if event.keyCode == 53 { self.end(); return nil }
             return event
@@ -42,7 +42,7 @@ final class HoldPreview: NSObject, @preconcurrency QLPreviewPanelDataSource, @pr
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.end(restoreFocus: false) }
         }
-        // Show the cached original or thumbnail before starting any network work.
+        // 先显示本机有的（原图或缩略图），再去手机取原图
         if let initialURL { present(initialURL, title: title) }
         guard active else { return }
         guard let original else {
@@ -56,7 +56,7 @@ final class HoldPreview: NSObject, @preconcurrency QLPreviewPanelDataSource, @pr
                 if item?.previewItemURL != url { present(url, title: title) }
             } catch {
                 guard !Task.isCancelled, active, request == id else { return }
-                // A missing/offline original should not dismiss an already visible thumbnail.
+                // 取不到原图时，已经显示的缩略图留着
                 if item == nil { end() }
                 onError(error.localizedDescription)
             }
@@ -93,7 +93,7 @@ final class HoldPreview: NSObject, @preconcurrency QLPreviewPanelDataSource, @pr
         deactivateObserver = nil
         panel?.close()
         AppLog.write("快速预览已收起")
-        // Retain the transition image and item until the native closing animation finishes.
+        // transitionImage 和 item 先留着，系统的收起动画还要用
         if restoreFocus { sourceWindow?.makeKey() }
         sourceWindow = nil
     }

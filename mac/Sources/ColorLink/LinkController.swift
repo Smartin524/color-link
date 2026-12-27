@@ -11,33 +11,46 @@ final class LinkController: ObservableObject {
         case needsPairing(String)
         case connecting(String)
         case connected(String)
-        case retrying(String, String)
+        case retrying(String)
         /// Mac 锁屏或睡眠中，主动断开，解锁后再连
         case paused
+    }
+
+    /// 连不上、而且要用户动手处理的原因。一直显示在面板上，连上就清掉
+    enum Problem: String {
+        case unpaired = "手机已取消配对，请重新配对"
+        case certChanged = "手机证书变了，请重新配对"
+        /// 手机在线、但 ColorLink 的端口拒绝连接超过 5 分钟
+        case phoneAppDown = "手机上的 ColorLink 没在运行"
     }
 
     @Published private(set) var state: State = .searching {
         didSet { if state != oldValue { AppLog.write("状态：\(self.state)") } }
     }
     @Published private(set) var discovered: [DiscoveredPhone] = []
-    /// 手机在线、但上面的 ColorLink 没在运行（端口拒绝连接超过 5 分钟）
-    @Published private(set) var phoneAppDown = false
+    @Published private(set) var problem: Problem?
     private var refusedSince: Date?
+    /// 刚才那个操作的结果（多半是失败原因），显示在面板和相册的标题下面，几秒后自己消失
+    @Published private(set) var notice: String?
+    private var noticeTimer: Task<Void, Never>?
+
     @Published private(set) var client: PhoneClient?
+    /// 当前这台手机（没连上时是上次连的那台），thumbs 和 library 都是它的，三个一起换
     @Published private(set) var device: PairedPhone?
-    @Published private(set) var info: DeviceInfo?
-    /// 手机的免打扰档位；nil：没连上，或手机没开通知使用权（按钮不可用）
-    @Published private(set) var dnd: DndMode?
     @Published private(set) var thumbs: ThumbnailCache?
     /// 手机相册在本机的完整副本
     @Published private(set) var library: MediaLibrary?
+    @Published private(set) var info: DeviceInfo?
+    /// 手机的免打扰档位；nil：没连上，或手机没开通知使用权（按钮不可用）
+    var dnd: DndMode? { info?.dnd.flatMap(DndMode.init(rawValue:)) }
+    /// 界面上显示的手机名（去掉品牌和版本后缀）
+    var phoneName: String? { (info?.name ?? device?.name).map(shortPhoneName) }
     /// 连上后核对列表的任务；核对完才决定要不要补缩略图
     private var syncTask: Task<Void, Never>?
     /// 后台补缩略图的任务；只在手机充电时存在
     private var prefetchTask: Task<Void, Never>?
     /// 每次连上换一个新值，界面据此刷新列表
     @Published private(set) var connectionID = UUID()
-    @Published private(set) var lastEvent: String?
     /// 手机上最新的三张照片，显示在状态栏面板里
     @Published private(set) var recent: [MediaItem] = []
     /// 发送文件到手机的进度提示；nil 表示空闲
@@ -84,24 +97,22 @@ final class LinkController: ObservableObject {
     private var loop: Task<Void, Never>?
     /// 当前事件流；收到敲门判定为假连接时取消它
     private var streamTask: Task<Void, Error>?
-    private var wakeCounter = 0
+    /// pause() 正在等的那一段；wake() 取消它就提前醒
+    private var sleeper: Task<Void, Never>?
     /// Mac 锁屏 / 睡眠时不连手机：没人用，手机却要一直挂着连接和前台服务。两个标志任一为真就暂停
     private var asleep = false
     private var locked = false
-    @Published private(set) var paused = false
+    private var paused = false
 
     nonisolated static let demo = CommandLine.arguments.contains("--demo")
 
     init() {
         UserDefaults.standard.register(defaults: ["autoCopyScreenshots": true, "mirrorNotifications": true, "autoCopyCodes": true])
-        // 没连上手机也能翻本机保存的相册
-        if let p = PairedStore.all().first {
-            thumbs = ThumbnailCache(deviceId: p.deviceId)
-            library = MediaLibrary(deviceId: p.deviceId)
-        }
         autoCopyScreenshots = UserDefaults.standard.bool(forKey: "autoCopyScreenshots")
         mirrorNotifications = UserDefaults.standard.bool(forKey: "mirrorNotifications")
         autoCopyCodes = UserDefaults.standard.bool(forKey: "autoCopyCodes")
+        // 没连上手机也能翻本机保存的相册
+        if let p = PairedStore.all().first { use(p) }
 
         browser.onChange = { [weak self] phones in
             Task { @MainActor in
@@ -121,7 +132,7 @@ final class LinkController: ObservableObject {
                 if self.isConnected {
                     // 手机只在没有 Mac 连着（或刚换了网络）时才敲门。我们却显示“已连接”，
                     // 说明这条连接已经断了，只是没收到关闭通知（例如手机突然断 Wi-Fi）。立即断开重连，
-                    // 不必干等 90 秒超时。
+                    // 不必等 events() 自己发现（要安静 3 分钟）
                     AppLog.write("已连接却收到敲门，判定为假连接，立即重连")
                     self.streamTask?.cancel()
                 }
@@ -157,7 +168,17 @@ final class LinkController: ObservableObject {
 
     /// 发现变化、配对完成、Mac 唤醒时调用，打断正在进行的等待。
     func wake() {
-        wakeCounter += 1
+        sleeper?.cancel()
+    }
+
+    /// 给用户看一句话。hold：一直留着，直到下一句（用在「正在…」上）
+    func say(_ text: String, hold: Bool = false) {
+        notice = text
+        noticeTimer?.cancel()
+        noticeTimer = hold ? nil : Task {
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { notice = nil }
+        }
     }
 
     // MARK: - 锁屏 / 睡眠
@@ -203,22 +224,33 @@ final class LinkController: ObservableObject {
         let clientName = Host.current().localizedName ?? "Mac"
         let (r, cert) = try await PhoneClient.pair(endpoint: endpoint, code: code, clientName: clientName)
         PairedStore.save(PairedPhone(deviceId: r.deviceId, name: r.name, token: r.token, lastEndpoint: endpoint, certSHA256: cert))
+        problem = nil
         wake()
     }
 
     func forget() {
-        guard let id = device?.deviceId ?? library?.deviceId else { return }
+        guard let id = device?.deviceId else { return }
         PairedStore.remove(id)
         knocked[id] = nil
         streamTask?.cancel()
         client?.disconnect()
         clearSession()
-        clearLibrary()
+        clearDevice()
+        problem = nil
         state = .searching
         wake()
     }
 
-    private func clearLibrary() {
+    /// 换成这台手机：相册和缩略图跟着换；还是同一台就只更新名字、地址
+    private func use(_ p: PairedPhone) {
+        if device?.deviceId != p.deviceId {
+            thumbs = ThumbnailCache(deviceId: p.deviceId)
+            library = MediaLibrary(deviceId: p.deviceId)
+        }
+        device = p
+    }
+
+    private func clearDevice() {
         device = nil
         library = nil
         thumbs = nil
@@ -233,7 +265,6 @@ final class LinkController: ObservableObject {
         client = nil
         recent = []
         info = nil
-        dnd = nil
     }
 
     // MARK: - 主循环
@@ -244,15 +275,15 @@ final class LinkController: ObservableObject {
         guard let ep = PairedStore.all().first?.lastEndpoint else { return }
         guard await PortProbe.check(host: ep.host, port: ep.port) == .refused else {
             refusedSince = nil
-            phoneAppDown = false
+            if problem == .phoneAppDown { problem = nil }
             return
         }
         let since = refusedSince ?? Date()
         refusedSince = since
-        guard !phoneAppDown, Date().timeIntervalSince(since) >= 5 * 60 else { return }
-        phoneAppDown = true
+        guard problem != .phoneAppDown, Date().timeIntervalSince(since) >= 5 * 60 else { return }
+        problem = .phoneAppDown
         AppLog.write("手机在线，但 ColorLink 没在运行（\(ep) 拒绝连接已超过 5 分钟）")
-        Notifier.post(title: "手机上的 ColorLink 没在运行", body: "可能被系统停掉了，在手机上打开一下 ColorLink 就能恢复")
+        Notifier.post(title: Problem.phoneAppDown.rawValue, body: "可能被系统停掉了，在手机上打开一下 ColorLink 就能恢复")
     }
 
     private func run() async {
@@ -299,17 +330,12 @@ final class LinkController: ObservableObject {
                 }
                 PairedStore.save(p)
 
-                if library?.deviceId != p.deviceId {
-                    thumbs = ThumbnailCache(deviceId: p.deviceId)
-                    library = MediaLibrary(deviceId: p.deviceId)
-                }
+                use(p)
                 self.client = c
-                self.device = p
                 self.info = info
-                dnd = info.dnd.flatMap(DndMode.init(rawValue:))
                 connectionID = UUID()
                 refusedSince = nil
-                phoneAppDown = false
+                problem = nil
                 state = .connected(p.name)
                 backoff = 1
                 Task { await refreshRecent() }
@@ -329,24 +355,21 @@ final class LinkController: ObservableObject {
                 AppLog.write("手机返回 401，已取消配对")
                 if PairedStore.all().contains(where: { $0.deviceId == paired.deviceId && $0.token == paired.token }) {
                     PairedStore.remove(paired.deviceId)
-                    if library?.deviceId == paired.deviceId { clearLibrary() }
+                    if device?.deviceId == paired.deviceId { clearDevice() }
+                    problem = .unpaired
                 }
-                lastEvent = "手机已取消配对，请重新配对"
             } catch where c.pin.mismatch {
                 // 手机重装过 ColorLink（证书跟着换了），或者有别的设备冒充这台手机。令牌没有发出去
                 AppLog.write("\(endpoint) 的证书和配对时不一样，没有连接")
-                lastEvent = "手机证书变了，请重新配对"
+                problem = .certChanged
             } catch {
                 // 锁屏 / 睡眠时是自己取消的，不算失败
-                if !paused {
-                    lastEvent = error.localizedDescription
-                    AppLog.write("连接 \(endpoint) 失败：\(error)")
-                }
+                if !paused { AppLog.write("连接 \(endpoint) 失败：\(error)") }
             }
 
             clearSession()
             if !PairedStore.all().contains(where: { $0.deviceId == paired.deviceId }) { continue }
-            state = .retrying(paired.name, lastEvent ?? "")
+            state = .retrying(paired.name)
             if !knocked.isEmpty { continue } // 手机刚敲过门，不用等
             await pause(backoff)
             backoff = min(backoff * 2, 15)
@@ -385,11 +408,9 @@ final class LinkController: ObservableObject {
 
     /// 等待指定秒数，期间若有 wake() 则提前返回。
     private func pause(_ seconds: Double) async {
-        let start = wakeCounter
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline, wakeCounter == start, !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(250))
-        }
+        let sleep = Task { _ = try? await Task.sleep(for: .seconds(seconds)) }
+        sleeper = sleep
+        await sleep.value
     }
 
     // MARK: - 事件
@@ -398,12 +419,11 @@ final class LinkController: ObservableObject {
         switch event {
         case .hello(let info):
             self.info = info
-            dnd = info.dnd.flatMap(DndMode.init(rawValue:))
             updatePrefetch()
 
         case .dnd(let mode):
             AppLog.write("手机免打扰：\(mode.title)")
-            dnd = mode
+            info?.dnd = mode.rawValue
 
         case .power(let charging, let battery):
             AppLog.write(charging ? "手机已接上电源" : "手机已拔掉电源")
@@ -416,7 +436,6 @@ final class LinkController: ObservableObject {
 
         case .screenshot(let item):
             AppLog.write("收到截图事件 \(item.name)")
-            lastEvent = "收到截图 \(item.name)"
             Task { await refreshRecent() }
             guard autoCopyScreenshots else { return }
             Task {
@@ -425,12 +444,11 @@ final class LinkController: ObservableObject {
                     guard client === c, autoCopyScreenshots else { return }
                     if Clipboard.copyImage(NSImage(data: data)) {
                         Notifier.post(title: "截图已复制", body: "")
-                        lastEvent = "截图已复制到剪贴板"
                     } else {
-                        lastEvent = "截图复制失败"
+                        AppLog.write("截图复制失败")
                     }
                 } catch {
-                    lastEvent = "截图下载失败：\(error.localizedDescription)"
+                    AppLog.write("截图下载失败：\(error)")
                 }
             }
 
@@ -443,10 +461,7 @@ final class LinkController: ObservableObject {
             // 日志里不记通知内容和验证码
             AppLog.write("收到\(isSms ? "短信" : "通知（\(n.app)）")（\(n.text.count) 字）\(isSms ? "，\(code == nil ? "没有识别出验证码" : "识别出验证码\(autoCopyCodes ? "并已复制" : "")")" : "")")
             if let code {
-                if autoCopyCodes {
-                    Clipboard.copyText(code)
-                    lastEvent = "验证码 \(code) 已复制"
-                }
+                if autoCopyCodes { Clipboard.copyText(code) }
                 Notifier.post(
                     title: "验证码 \(code)\(autoCopyCodes ? "（已复制）" : "")",
                     body: "\(n.title)：\(n.text)",
@@ -463,10 +478,8 @@ final class LinkController: ObservableObject {
 
         case .clipboard(let text, let receipt):
             let copied = Clipboard.copyText(text)
-            Task { await c.confirm(receipt, success: copied) }
-            guard copied else { lastEvent = "手机文字复制失败"; return }
-            Notifier.post(title: "已收到手机发来的文字", body: text)
-            lastEvent = "手机文字已复制到剪贴板"
+            confirm(receipt, success: copied, client: c)
+            if copied { Notifier.post(title: "已收到手机发来的文字", body: text) } else { AppLog.write("手机文字复制失败") }
 
         case .unknown:
             break
@@ -476,6 +489,12 @@ final class LinkController: ObservableObject {
     private static var wechatRunning: Bool {
         NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat")
             .contains { !$0.isTerminated }
+    }
+
+    private func confirm(_ receipt: String?, success: Bool, client c: PhoneClient) {
+        Task {
+            do { try await c.confirm(receipt, success: success) } catch { AppLog.write("分享回执发送失败：\(error)") }
+        }
     }
 
     /// 手机分享的所有文件直接存进「文稿/Colorlink」，并放进剪贴板
@@ -502,11 +521,10 @@ final class LinkController: ObservableObject {
         }
         let success = !files.isEmpty && saved.count == files.count
         AppLog.write("手机分享已保存 \(saved.count)/\(files.count) 个文件，发送回执：\(success)")
-        Task { await c.confirm(receipt, success: success) }
+        confirm(receipt, success: success, client: c)
         guard client === c else { return }
         guard !saved.isEmpty else {
             Notifier.post(title: "接收文件失败", body: "未能保存手机分享的文件，请检查连接和可用空间。")
-            lastEvent = "手机分享的文件没取到"
             return
         }
         let images = saved.filter { (UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image)) == true }
@@ -520,7 +538,6 @@ final class LinkController: ObservableObject {
             image: images.first,
             reveal: saved
         )
-        lastEvent = "收到手机分享的\(what)"
     }
 
     // MARK: - 最近照片 / 发送到手机
@@ -530,9 +547,7 @@ final class LinkController: ObservableObject {
         // 多要几张，按和相册一样的日期（拍摄 → 修改 → 加入）重排：
         // 旧版手机只按「拍摄，没有就加入」排，刚从微信存的旧图会占满前三张
         if let page = try? await c.media(kind: .image, offset: 0, limit: 12, recent: true), client === c {
-            recent = Array(page.items.sorted {
-                ($0.capturedDate, $0.id) > ($1.capturedDate, $1.id)
-            }.prefix(3))
+            recent = Array(page.items.newestFirst().prefix(3))
         }
     }
 
@@ -540,7 +555,6 @@ final class LinkController: ObservableObject {
     func refreshInfo() async {
         guard let c = client, let info = try? await c.info(timeout: 5), client === c else { return }
         self.info = info
-        dnd = info.dnd.flatMap(DndMode.init(rawValue:))
         updatePrefetch()
     }
 
@@ -553,16 +567,14 @@ final class LinkController: ObservableObject {
         do {
             let actual = try await c.setDnd(target)
             guard client === c else { return }
-            dnd = actual
-            if actual.isOn == target.isOn {
-                lastEvent = target.isOn ? "免打扰已开" : "免打扰已关"
-            } else {
+            self.info?.dnd = actual.rawValue
+            if actual.isOn != target.isOn {
                 // 手机上手动开的勿扰，Mac 只能关自己开的那个
-                lastEvent = target.isOn ? "手机没有开启免打扰" : "免打扰是在手机上开的，Mac 关不掉"
+                say(target.isOn ? "手机没有开启免打扰" : "免打扰是在手机上开的，Mac 关不掉")
                 AppLog.write("免打扰没改成：想要 \(target.title)，手机是 \(actual.title)")
             }
         } catch {
-            lastEvent = "免打扰设置失败：\(error.localizedDescription)"
+            say("免打扰设置失败：\(error.localizedDescription)")
             AppLog.write("免打扰设置失败：\(error)")
         }
     }
@@ -631,7 +643,7 @@ final class LinkController: ObservableObject {
 
     // MARK: - 已下载
 
-    func mediaKey(_ item: MediaItem) -> String { "\(device?.deviceId ?? library?.deviceId ?? "")/\(item.cacheKey)" }
+    func mediaKey(_ item: MediaItem) -> String { "\(device?.deviceId ?? "")/\(item.cacheKey)" }
 
     /// 这张照片下载到本机的文件；文件被删了就当没下载过
     func localCopy(_ item: MediaItem) -> URL? {
@@ -644,7 +656,7 @@ final class LinkController: ObservableObject {
     /// 下载到 dir；已经下载过（不管在哪个文件夹）就直接返回那份，不重新下载
     func download(_ item: MediaItem, to dir: URL) async throws -> URL {
         if let local = localCopy(item) { return local }
-        guard let c = client else { throw PhoneError.streamEnded }
+        guard let c = client else { throw PhoneError.notConnected }
         let key = mediaKey(item)
         let url = try await c.download(item, to: dir)
         downloads[key] = url.path
@@ -654,62 +666,63 @@ final class LinkController: ObservableObject {
 
     // MARK: - 删除
 
-    /// 把手机上的照片 / 视频移到「最近删除」。返回给界面显示的一句话
-    func trash(_ items: [MediaItem]) async -> String {
-        guard let c = client else { return "手机未连接" }
+    /// 把手机上的照片 / 视频移到「最近删除」。返回 true：已经移走；false：失败，或还等着在手机上确认
+    func trash(_ items: [MediaItem]) async -> Bool {
         do {
+            guard let c = client else { throw PhoneError.notConnected }
             let r = try await c.trash(items)
             AppLog.write("删除手机上的 \(items.count) 项：已移走 \(r.trashed)，等待手机确认 \(r.pending)")
+            say(r.pending ? "请在手机上确认删除" : "已移到手机的「最近删除」")
+            if !r.pending {
+                for (kind, gone) in Dictionary(grouping: items, by: \.kind) {
+                    library?.remove(Set(gone.map(\.id)), kind: kind)
+                }
+            }
             await refreshRecent()
-            return r.pending ? "请在手机上确认删除" : "已移到手机的「最近删除」"
+            return !r.pending
         } catch {
-            return "删除失败：\(error.localizedDescription)"
+            say("删除失败：\(error.localizedDescription)")
+            return false
         }
     }
 
     func cachedOriginal(_ item: MediaItem) -> URL? {
         if let local = localCopy(item) { return local }
-        guard let id = library?.deviceId else { return nil }
+        guard let id = device?.deviceId else { return nil }
         return OriginalCache.stored(item, deviceID: id)
     }
 
     func original(_ item: MediaItem) async throws -> URL {
         if let local = cachedOriginal(item) { return local }
-        guard let c = client, let id = device?.deviceId else { throw PhoneError.streamEnded }
+        guard let c = client, let id = device?.deviceId else { throw PhoneError.notConnected }
         return try await originals.fetch(item, deviceID: id, client: c)
     }
 
-    /// 下载原图存到「文稿/Colorlink」
-    func saveToPictures(_ item: MediaItem) async -> Bool {
-        do {
-            let url = try await download(item, to: AppDirs.downloads)
-            lastEvent = "已存到 文稿/Colorlink：\(url.lastPathComponent)"
-            return true
-        } catch {
-            lastEvent = "下载失败：\(error.localizedDescription)"
-            return false
+    /// 下载原图存到「文稿/Colorlink」；下载过的不重新下。全部存好才返回 true
+    func save(_ items: [MediaItem]) async -> Bool {
+        var failure: Error?
+        for (i, item) in items.enumerated() {
+            if items.count > 1 { say("正在下载 \(i + 1)/\(items.count)…", hold: true) }
+            do { _ = try await download(item, to: AppDirs.downloads) } catch { failure = error }
         }
-    }
-
-    /// 下载原图并放进剪贴板
-    func copyToClipboard(_ item: MediaItem) async -> Bool {
-        await copyToClipboard([item])
+        if let failure { say("下载失败：\(failure.localizedDescription)") }
+        return failure == nil
     }
 
     /// 一张图片：放图片数据，哪里都能粘贴；多项：放文件，粘贴到 Finder、微信等会是多个文件
     func copyToClipboard(_ items: [MediaItem]) async -> Bool {
         do {
             var urls: [URL] = []
-            let source = library?.deviceId
+            let source = device?.deviceId
             for item in items {
                 urls.append(try await original(item))
-                guard library?.deviceId == source else { return false }
+                guard device?.deviceId == source else { throw PhoneError.notConnected }
             }
             let ok = urls.count == 1 && items[0].kind == .image ? Clipboard.copyImage(at: urls[0]) : Clipboard.copyFiles(urls)
-            lastEvent = ok ? "已复制 \(items.count == 1 ? items[0].name : "\(items.count) 项")" : "复制失败"
+            if !ok { say("复制失败") }
             return ok
         } catch {
-            lastEvent = "下载失败：\(error.localizedDescription)"
+            say("复制失败：\(error.localizedDescription)")
             return false
         }
     }
@@ -728,7 +741,6 @@ final class LinkController: ObservableObject {
             return
         }
         var done = 0
-        let batch = UUID().uuidString
         for (i, url) in files.enumerated() {
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             let label = files.count == 1 ? "正在发送" : "正在发送 \(i + 1)/\(files.count)"
@@ -737,7 +749,7 @@ final class LinkController: ObservableObject {
                 transfer = size > 0 ? "\(label) 0%" : "\(label)…"
             }
             do {
-                try await c.upload(file: url, batch: (batch, i, files.count)) { [weak self] bytes in
+                try await c.upload(file: url, batch: (sendID.uuidString, i, files.count)) { [weak self] bytes in
                     guard let self, !Task.isCancelled, currentSend == sendID, size > 0 else { return }
                     let percent = min(99, Int(100 * Double(bytes) / Double(size)))
                     sendingPercent = percent
@@ -745,7 +757,7 @@ final class LinkController: ObservableObject {
                 }
                 done += 1
             } catch {
-                lastEvent = "发送 \(url.lastPathComponent) 失败：\(error.localizedDescription)"
+                say("发送失败：\(error.localizedDescription)")
                 AppLog.write("发送文件失败：\(error)")
             }
         }
@@ -753,7 +765,6 @@ final class LinkController: ObservableObject {
         sendingPercent = nil
         transfer = done == files.count ? "已发送到手机 ✓" : "已发送 \(done)/\(files.count)"
         AppLog.write("发送文件到手机：成功 \(done)/\(files.count)")
-        lastEvent = transfer
         await refreshRecent()
         try? await Task.sleep(for: .seconds(1.5))
         if currentSend == sendID { transfer = nil }

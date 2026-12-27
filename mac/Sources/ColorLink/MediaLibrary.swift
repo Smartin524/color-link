@@ -23,7 +23,7 @@ final class MediaLibrary: ObservableObject {
     @Published private(set) var syncing: Set<MediaKind> = []
     private var running: [MediaKind: Task<Void, Never>] = [:]
 
-    // Separate from raw snapshots so EXIF recovery cannot break incremental comparisons.
+    /// 从原图 EXIF 找回的拍摄时间。和 lists 分开存：增量同步要拿手机给的原样比对
     private var captureDates: [String: Int64] = [:]
     private var checkedHeaders = Set<String>()
     private var captureDatesFile: URL { AppDirs.library(deviceId).appendingPathComponent("capture-dates-v1.json") }
@@ -67,7 +67,7 @@ final class MediaLibrary: ObservableObject {
         syncing.remove(kind)
     }
 
-    /// Old Bluetooth imports can retain EXIF even when MediaStore has no DATE_TAKEN.
+    /// 蓝牙传进来的老照片，手机媒体库里没有拍摄时间，但文件自己的 EXIF 里可能还有
     private func recoverCaptureDates(_ client: PhoneClient) async {
         let missing = (lists[.image]?.items ?? []).filter {
             ($0.taken ?? 0) <= 0 && captureDates[$0.cacheKey] == nil && !checkedHeaders.contains($0.cacheKey)
@@ -89,7 +89,7 @@ final class MediaLibrary: ObservableObject {
                     captureDates[item.cacheKey] = 0
                 }
             } catch {
-                // Retry next sync after connectivity/permission recovers, rather than timing out per photo.
+                // 断线或没权限：下次同步再试，不要一张张等超时
                 break
             }
             if index % 20 == 0 { publishCaptureDates() }

@@ -23,7 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         link = LinkController()
         Windows.shared.link = link
         statusBar = StatusBarController(link: link)
-        if !LinkController.demo { LoginItem.enableOnFirstRun() }
+        if !LinkController.demo { LoginItem.restoreIfNeeded() }
 
         // 调试用：带 --show-panel / --show-drop / --show-gallery / --play <文件> 启动时自动打开对应界面，方便截图核对
         let args = CommandLine.arguments
@@ -131,7 +131,7 @@ private struct PlayerView: NSViewRepresentable {
     }
 }
 
-/// The gallery window supplies Quick Look control through the responder chain.
+/// 相册窗口：系统沿响应链找快速预览的控制者，由它转交给 HoldPreview
 @MainActor
 private final class PreviewWindow: NSWindow {
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
@@ -145,5 +145,4 @@ private final class PreviewWindow: NSWindow {
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
         HoldPreview.shared.relinquishControl(panel)
     }
-
 }

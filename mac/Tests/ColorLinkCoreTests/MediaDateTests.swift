@@ -40,3 +40,26 @@ final class MediaDateTests: XCTestCase {
         XCTAssertEqual(try decoder.decode(MediaPage.self, from: Data(#"{"total":0,"items":[],"metadataVersion":1}"#.utf8)).metadataVersion, 1)
     }
 }
+
+final class DisplayRuleTests: XCTestCase {
+    func testNewestFirstUsesCaptureThenModifiedThenID() throws {
+        func item(_ id: Int, _ dates: String) throws -> MediaItem {
+            try JSONDecoder().decode(MediaItem.self, from: Data(
+                #"{"id":\#(id),"kind":"image","name":"p","mime":"image/jpeg","size":1,\#(dates)}"#.utf8))
+        }
+        let items = [
+            try item(1, #""taken":100,"modified":900,"added":900"#), // 刚存进来的旧图
+            try item(2, #""modified":500,"added":950"#),
+            try item(3, #""taken":500,"modified":1"#),
+            try item(4, #""taken":800,"modified":1"#),
+        ]
+        XCTAssertEqual(items.newestFirst().map(\.id), [4, 3, 2, 1])
+    }
+
+    func testShortPhoneName() {
+        XCTAssertEqual(shortPhoneName("OPPO Find X9 Ultra 卫星通信版"), "Find X9 Ultra")
+        XCTAssertEqual(shortPhoneName("oppo Find X8 Ultra"), "Find X8 Ultra")
+        XCTAssertEqual(shortPhoneName("Pixel 12"), "Pixel 12")
+        XCTAssertEqual(shortPhoneName("OPPO"), "OPPO")
+    }
+}

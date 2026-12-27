@@ -39,7 +39,6 @@ final class StatusBarController: NSObject {
         if let button = item.button {
             button.target = self
             button.action = #selector(togglePanel)
-            button.toolTip = "ColorLink"
         }
         link.$state.combineLatest(link.$transfer, link.$incoming)
             .receive(on: RunLoop.main)
@@ -56,26 +55,18 @@ final class StatusBarController: NSObject {
     }
 
     private func updateIcon() {
-        if let percent = link.receivingPercent ?? link.sendingPercent {
-            let receiving = link.receivingPercent != nil
-            let title = receiving ? "正在接收" : "正在发送"
-            item.length = NSStatusItem.variableLength
-            item.button?.image = NSImage(systemSymbolName: receiving ? "arrow.down.circle" : "arrow.up.circle", accessibilityDescription: title)
-            item.button?.imagePosition = .imageLeading
-            item.button?.title = " \(percent)%"
-            item.button?.toolTip = "\(title) \(percent)%"
-            return
-        }
-        item.button?.title = ""
-        item.button?.imagePosition = .imageOnly
-        item.button?.toolTip = "ColorLink"
-        item.length = NSStatusItem.squareLength
-        if link.transfer != nil {
-            // 正在发文件时临时换成上传箭头
-            item.button?.image = NSImage(systemSymbolName: "arrow.up.circle", accessibilityDescription: "正在发送")
-        } else {
-            item.button?.image = BrandIcon.statusImage(connected: link.isConnected)
-        }
+        // 传文件时换成箭头；知道进度就在旁边写百分比
+        let receiving = link.receivingPercent
+        let percent = receiving ?? link.sendingPercent
+        let title = receiving != nil ? "正在接收" : link.transfer != nil ? "正在发送" : "ColorLink"
+        guard let button = item.button else { return }
+        button.image = receiving == nil && link.transfer == nil
+            ? BrandIcon.statusImage(connected: link.isConnected)
+            : NSImage(systemSymbolName: receiving != nil ? "arrow.down.circle" : "arrow.up.circle", accessibilityDescription: title)
+        button.title = percent.map { " \($0)%" } ?? ""
+        button.imagePosition = percent == nil ? .imageOnly : .imageLeading
+        button.toolTip = percent.map { "\(title) \($0)%" } ?? title
+        item.length = percent == nil ? NSStatusItem.squareLength : NSStatusItem.variableLength
     }
 
     // MARK: - 显示 / 隐藏

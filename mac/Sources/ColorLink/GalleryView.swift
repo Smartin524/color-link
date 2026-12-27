@@ -13,15 +13,15 @@ struct GalleryView: View {
     @State private var kind: MediaKind = .image
     @State private var items: [MediaItem] = []
     @State private var total = 0
-    @State private var message: String?
     @State private var selection = Set<MediaItem.ID>()
     /// ⇧ 连续选择的起点
     @State private var anchor: MediaItem.ID?
-    /// 框选：各缩略图在网格里的位置、当前选框、开始框选前已有的选择
-    /// 位置只在框选时读，放进不触发刷新的盒子：滚动时每帧都会更新，存在 @State 里会让整个相册每帧重算
-    @State private var frameStore = FrameStore()
     /// 按日期分好的组，只在列表变化时重算（不在每次刷新界面时重算）
     @State private var sections: [DaySection] = []
+    /// 各缩略图在网格里的位置，框选和快速预览用。放进不触发刷新的盒子：
+    /// 滚动时每帧都会更新，存在 @State 里会让整个相册每帧重算
+    @State private var frameStore = FrameStore()
+    /// 当前选框，和开始框选前已有的选择
     @State private var band: CGRect?
     @State private var bandBase = Set<MediaItem.ID>()
 
@@ -29,7 +29,7 @@ struct GalleryView: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
-            .navigationTitle(link.info?.name ?? link.device?.name ?? "手机")
+            .navigationTitle(link.phoneName ?? "手机")
             .navigationSubtitle(subtitle)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -56,7 +56,7 @@ struct GalleryView: View {
     }
 
     private var subtitle: String {
-        if let message { return message }
+        if let notice = link.notice { return notice }
         if !selection.isEmpty { return "已选 \(selection.count) 项" }
         guard total > 0 else { return link.client == nil ? "手机未连接" : "加载中…" }
         let unit = kind == .image ? "张" : "个"
@@ -116,7 +116,7 @@ struct GalleryView: View {
                                         frameStore.hoveredID = nil
                                     }
                                 }
-                                .contextMenu { contextMenu(for: item) }
+                                .contextMenu { menuButtons(for: targets(for: item)) }
                         }
                     } header: {
                         // 悬浮的玻璃小胶囊，滚动时吸在顶部（和「照片」App 一样）
@@ -172,7 +172,7 @@ struct GalleryView: View {
                 transitionImage: ThumbImages.cached(link.mediaKey(item)),
                 sourceFrame: frameStore.screenFrame(for: item.id),
                 original: previewOriginal(item)
-            ) { message = $0 }
+            ) { link.say($0) }
             return .handled
         }
         .onKeyPress(.escape) {
@@ -241,80 +241,52 @@ struct GalleryView: View {
         }
     }
 
-    /// 右键菜单作用的对象
     /// 按住空格预览时去取原文件。视频动辄几个 GB，只看缩略图（已下载过的原视频照常预览）
     private func previewOriginal(_ item: MediaItem) -> (@MainActor () async throws -> URL)? {
         guard item.kind != .video else { return nil }
         return { try await link.original(item) }
     }
 
+    /// 右键菜单作用的对象：点在选中的多项上就是全部选中项，否则只是这一项
     private func targets(for item: MediaItem) -> [MediaItem] {
         selection.count > 1 && selection.contains(item.id) ? items.filter { selection.contains($0.id) } : [item]
     }
 
-    @ViewBuilder
-    private func contextMenu(for item: MediaItem) -> some View {
-        menuButtons(for: targets(for: item))
-    }
-
-    @ViewBuilder
-    private func menuButtons(for targets: [MediaItem]) -> some View {
-        ForEach(actions(for: targets), id: \.title) { a in
-            Button(a.title, action: a.run)
-        }
-    }
-
-    private struct Action {
-        let title: String
-        let run: () -> Void
-    }
-
     /// 菜单只有四项：打开、复制、下载（存到「文稿/Colorlink」，和面板一致）、删除（移到手机的「最近删除」）。
     /// 选了几项看标题栏的「已选 N 项」，菜单里不重复写
-    private func actions(for targets: [MediaItem]) -> [Action] {
-        guard !targets.isEmpty else { return [] }
-        var list = [
-            Action(title: "打开") { targets.prefix(10).forEach(open) },
-            Action(title: "复制") { Task { _ = await link.copyToClipboard(targets) } },
-            Action(title: "下载") { save(targets) },
-        ]
-        if targets.allSatisfy({ $0.kind != .audio }) {
-            list.append(Action(title: "删除") { trash(targets) })
+    @ViewBuilder
+    private func menuButtons(for targets: [MediaItem]) -> some View {
+        if !targets.isEmpty {
+            Button("打开") { targets.prefix(10).forEach(open) }
+            Button("复制") { copy(targets) }
+            Button("下载") { save(targets) }
+            if kind != .audio {
+                Button("删除") { trash(targets) }
+            }
         }
-        return list
     }
 
     // MARK: - 按日期分组
 
     private struct DaySection {
         let title: String
-        let items: [MediaItem]
+        var items: [MediaItem]
     }
 
     private static func group(_ items: [MediaItem]) -> [DaySection] {
-        let cal = Calendar.current
+        // 已经按时间排好，相邻同一天的归一组
         var result: [DaySection] = []
-        var currentKey: DateComponents?
-        var bucket: [MediaItem] = []
+        var day: Date?
         for item in items {
-            let key = cal.dateComponents([.year, .month, .day], from: Self.date(item))
-            if key != currentKey, !bucket.isEmpty {
-                result.append(DaySection(title: Self.dayTitle(bucket[0]), items: bucket))
-                bucket = []
-            }
-            currentKey = key
-            bucket.append(item)
+            let d = Calendar.current.startOfDay(for: item.capturedDate)
+            if d != day { result.append(DaySection(title: dayTitle(d), items: [])) }
+            day = d
+            result[result.count - 1].items.append(item)
         }
-        if !bucket.isEmpty { result.append(DaySection(title: Self.dayTitle(bucket[0]), items: bucket)) }
         return result
     }
 
-    private static func date(_ item: MediaItem) -> Date {
-        item.capturedDate
-    }
-
-    private static func dayTitle(_ item: MediaItem) -> String {
-        let date = date(item)
+    private static func dayTitle(_ date: Date) -> String {
         let cal = Calendar.current
         if cal.isDateInToday(date) { return "今天" }
         if cal.isDateInYesterday(date) { return "昨天" }
@@ -349,97 +321,68 @@ struct GalleryView: View {
         await library.sync(kind, client: c)
     }
 
-    private func show(_ snap: MediaLibrary.Snapshot?) {
-        let new = link.library?.displayItems(snap) ?? snap?.items ?? []
-        setItems(new, total: snap?.total ?? 0)
-    }
-
     /// 列表只从这里改：顺带重新分组
-    private func setItems(_ new: [MediaItem], total: Int) {
-        let ordered = kind == .audio ? new : new.sorted {
-            $0.capturedDate == $1.capturedDate ? $0.id > $1.id : $0.capturedDate > $1.capturedDate
-        }
-        guard ordered != items || self.total != total else { return }
+    private func show(_ snap: MediaLibrary.Snapshot?) {
+        let new = link.library?.displayItems(snap) ?? []
+        let ordered = kind == .audio ? new : new.newestFirst()
+        guard ordered != items || total != snap?.total ?? 0 else { return }
         items = ordered
-        self.total = total
+        total = snap?.total ?? 0
         sections = kind == .audio ? [] : Self.group(ordered)
     }
 
     // MARK: - 操作
 
     private func open(_ item: MediaItem) {
-        if item.kind == .image {
-            Task {
-                do {
-                    let url = try await link.original(item)
-                    guard let preview = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else {
-                        message = "找不到 macOS 预览"
-                        return
-                    }
-                    _ = try await NSWorkspace.shared.open([url], withApplicationAt: preview,
-                                                          configuration: NSWorkspace.OpenConfiguration())
-                } catch {
-                    message = error.localizedDescription
-                }
-            }
-            return
-        }
-        guard let c = link.client else { return }
-        // 下载过的视频直接打开本地文件
-        if item.kind == .video, let local = link.localCopy(item) {
-            NSWorkspace.shared.open(local)
-            return
-        }
-        if item.kind == .video {
-            // 视频直接用 Range 请求边下边播
-            Task {
-                do {
-                    Windows.shared.openPlayer(try await c.playbackURL(item))
-                } catch {
-                    AppLog.write("播放 \(item.name) 失败：\(error)")
-                }
-            }
-            return
-        }
         Task {
             do {
-                NSWorkspace.shared.open(try await link.original(item))
+                switch item.kind {
+                case .image:
+                    let url = try await link.original(item)
+                    // 固定用「预览」打开；万一找不到就用系统默认的
+                    if let preview = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") {
+                        _ = try await NSWorkspace.shared.open([url], withApplicationAt: preview,
+                                                              configuration: NSWorkspace.OpenConfiguration())
+                    } else {
+                        NSWorkspace.shared.open(url)
+                    }
+                case .video:
+                    // 下载过的直接打开本地文件，没下载过的边下边播
+                    if let local = link.localCopy(item) {
+                        NSWorkspace.shared.open(local)
+                    } else if let c = link.client {
+                        Windows.shared.openPlayer(try await c.playbackURL(item))
+                    } else {
+                        throw PhoneError.notConnected
+                    }
+                case .audio:
+                    NSWorkspace.shared.open(try await link.original(item))
+                }
             } catch {
-                message = error.localizedDescription
+                AppLog.write("打开 \(item.name) 失败：\(error)")
+                link.say("打开失败：\(error.localizedDescription)")
             }
         }
     }
 
-    /// 移到手机的「最近删除」，成功后从列表里拿掉
-    private func trash(_ targets: [MediaItem]) {
+    // 下面三个失败时，原因由 LinkController 显示
+
+    private func copy(_ targets: [MediaItem]) {
         Task {
-            message = await link.trash(targets)
-            if message == "已移到手机的「最近删除」" {
-                let gone = Set(targets.map(\.id))
-                link.library?.remove(gone, kind: kind)
-                selection.subtract(gone)
-            }
-            try? await Task.sleep(for: .seconds(2.5))
-            message = nil
+            link.say("正在复制…", hold: true)
+            if await link.copyToClipboard(targets) { link.say(targets.count == 1 ? "已复制" : "已复制 \(targets.count) 项") }
         }
     }
 
-    /// 下载到「文稿/Colorlink」；下载过的不重新下
     private func save(_ targets: [MediaItem]) {
         Task {
-            var done = 0
-            for item in targets {
-                do {
-                    _ = try await link.download(item, to: AppDirs.downloads)
-                    done += 1
-                } catch {
-                    message = error.localizedDescription
-                }
-            }
-            guard done > 0 else { return }
-            message = "已下载到「文稿/Colorlink」"
-            try? await Task.sleep(for: .seconds(2))
-            message = nil
+            if await link.save(targets) { link.say("已下载到「文稿/Colorlink」") }
+        }
+    }
+
+    private func trash(_ targets: [MediaItem]) {
+        Task {
+            if await link.trash(targets) { selection.subtract(targets.map(\.id)) }
         }
     }
 }
@@ -459,7 +402,7 @@ private final class FrameStore: @unchecked Sendable {
     }
 }
 
-/// Matches the grid's top-left coordinate space, including scrolling, without intercepting input.
+/// 铺在网格后面的空视图，用来把网格坐标换算成屏幕坐标（快速预览的缩放动画要用）；不拦截点击
 private struct GridScreenCoordinates: NSViewRepresentable {
     let store: FrameStore
     func makeNSView(context: Context) -> CoordinateView {
@@ -475,28 +418,6 @@ private struct GridScreenCoordinates: NSViewRepresentable {
     }
 }
 
-/// 解码好的缩略图：在后台线程解码（不卡滚动），按像素算内存，最多约 150 MB
-enum ThumbImages {
-    private static let memo: NSCache<NSString, NSImage> = {
-        let c = NSCache<NSString, NSImage>()
-        c.totalCostLimit = 150 << 20
-        return c
-    }()
-
-    static func cached(_ key: String) -> NSImage? { memo.object(forKey: key as NSString) }
-
-    static func decode(_ data: Data, for key: String) async -> NSImage? {
-        let cg = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-            guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-            return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-        }.value
-        guard let cg else { return nil }
-        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        memo.setObject(image, forKey: key as NSString, cost: cg.width * cg.height * 4)
-        return image
-    }
-}
-
 /// 缩略图在网格坐标系里的位置，框选时用来判断框到了哪些
 private struct CellFrames: PreferenceKey {
     static var defaultValue: [MediaItem.ID: CGRect] = [:]
@@ -505,37 +426,14 @@ private struct CellFrames: PreferenceKey {
     }
 }
 
-/// 用闭包响应的菜单项
-final class ClosureMenuItem: NSMenuItem {
-    private let handler: () -> Void
-
-    init(title: String, action handler: @escaping () -> Void) {
-        self.handler = handler
-        super.init(title: title, action: #selector(fire), keyEquivalent: "")
-        target = self
-    }
-
-    required init(coder: NSCoder) { fatalError() }
-
-    @objc private func fire() { handler() }
-}
-
 struct ThumbCell: View {
     let item: MediaItem
     let selected: Bool
-    @EnvironmentObject var link: LinkController
-    @State private var image: NSImage?
     @State private var hovering = false
 
     var body: some View {
-        Color.gray.opacity(0.12)
+        MediaThumb(item: item, markSize: 15)
             .aspectRatio(1, contentMode: .fit)
-            .overlay {
-                if let image = image ?? ThumbImages.cached(link.mediaKey(item)) {
-                    Image(nsImage: image).resizable().scaledToFill()
-                        .transition(.opacity)
-                }
-            }
             .overlay(alignment: .bottom) {
                 // 悬停时底部渐变显示文件名；视频常显播放图标和时长
                 if hovering || item.kind == .video {
@@ -559,9 +457,6 @@ struct ThumbCell: View {
             .overlay {
                 if selected { Color.accentColor.opacity(0.18) }
             }
-            .overlay(alignment: .topLeading) {
-                if link.isDownloaded(item) { DownloadedMark(size: 15) }
-            }
             .overlay(alignment: .topTrailing) {
                 // 选中时右上角打勾，和系统「照片」一致
                 if selected {
@@ -580,16 +475,6 @@ struct ThumbCell: View {
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
             .help(item.name)
-            .task(id: link.mediaKey(item)) {
-                image = nil
-                let key = link.mediaKey(item)
-                // 滚回来的格子直接用内存里解码好的图，不闪、不重新解码
-                if ThumbImages.cached(key) != nil { return }
-                guard let cache = link.thumbs else { return }
-                let data = if let c = link.client { await cache.data(for: item, client: c) } else { cache.stored(item) }
-                guard let data, let decoded = await ThumbImages.decode(data, for: key), !Task.isCancelled else { return }
-                withAnimation(.easeIn(duration: 0.15)) { image = decoded }
-            }
     }
 }
 
@@ -619,8 +504,7 @@ struct AudioRow: View {
     }
 
     private var dateText: String {
-        item.capturedDate
-            .formatted(date: .abbreviated, time: .shortened)
+        item.capturedDate.formatted(date: .abbreviated, time: .shortened)
     }
 }
 

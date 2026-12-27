@@ -25,7 +25,7 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     /// 原始拍摄时间（秒），来自手机的图片 / 视频元数据。
     public private(set) var taken: Int64?
 
-    /// Apply locally recovered EXIF without changing server snapshots used by incremental sync.
+    /// 补上从原图 EXIF 里找回的拍摄时间。返回的是副本：增量同步要拿手机给的原样比对，不能改
     public func recoveringCaptureDate(_ timestamp: Int64?) -> MediaItem {
         guard (taken ?? 0) <= 0, let timestamp, timestamp > 0 else { return self }
         var copy = self
@@ -46,6 +46,13 @@ public struct MediaItem: Codable, Hashable, Identifiable, Sendable {
     public var cacheKey: String { "\(kind.rawValue)_\(id)_\(modified)" }
 }
 
+extension Sequence where Element == MediaItem {
+    /// 从新到旧（拍摄 → 修改 → 加入，见 capturedDate）；同一秒的按 ID。面板的最近照片和相册都用这个顺序
+    public func newestFirst() -> [MediaItem] {
+        sorted { ($0.capturedDate, $0.id) > ($1.capturedDate, $1.id) }
+    }
+}
+
 public struct MediaPage: Codable, Sendable {
     /// 协议元数据变化也需要刷新旧列表，即使手机媒体库代数没有改变。
     public let metadataVersion: Int?
@@ -59,6 +66,14 @@ public struct PairResult: Codable, Sendable {
     public let token: String
     public let deviceId: String
     public let name: String
+}
+
+/// 手机名去掉品牌前缀和版本后缀，窄的地方用：「OPPO Find X9 Ultra 卫星通信版」→「Find X9 Ultra」。规则和 Windows 端一致
+public func shortPhoneName(_ name: String) -> String {
+    let s = name.trimmingCharacters(in: .whitespaces)
+        .replacing(#/^(OPPO|OnePlus|realme)\s+/#.ignoresCase(), with: "")
+        .replacing(#/\s+\S*版$/#, with: "")
+    return s.isEmpty ? name : s
 }
 
 public struct DeviceInfo: Codable, Sendable {
@@ -136,6 +151,7 @@ public enum PhoneError: Error, LocalizedError {
     case unauthorized
     case badPairingCode
     case badAddress(String)
+    case notConnected
     case streamEnded
     case timeout
 
@@ -145,6 +161,7 @@ public enum PhoneError: Error, LocalizedError {
         case .unauthorized: "配对已失效，请重新配对"
         case .badPairingCode: "配对码不对"
         case .badAddress(let s): "地址格式不对：\(s)"
+        case .notConnected: "手机未连接"
         case .streamEnded: "连接被手机关闭"
         case .timeout: "连接超时"
         }
