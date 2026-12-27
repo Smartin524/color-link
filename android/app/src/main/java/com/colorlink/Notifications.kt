@@ -6,7 +6,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Icon
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Size
 
@@ -17,7 +21,6 @@ object Notifications {
     private const val ID_TRANSFER = 2
     private const val ID_TRASH = 3
     private const val ID_SENDING = 4
-    private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     private const val CH_IDLE = "idle"
     private const val CH_CONNECTED = "connected"
@@ -72,13 +75,13 @@ object Notifications {
      * 流体云左边的彩色链环（静态图）。ColorOS 会把图标裁成圆形，斜放的链环两端会被切掉，
      * 所以画小一点、四周留白，让它整个落在圆里。
      */
-    private var chain: android.graphics.drawable.Icon? = null
-    private fun chainIcon(ctx: Context): android.graphics.drawable.Icon = chain ?: run {
+    private var chain: Icon? = null
+    private fun chainIcon(ctx: Context): Icon = chain ?: run {
         val px = (48 * ctx.resources.displayMetrics.density).toInt()
         val inner = (px * 0.68f).toInt()
-        val bmp = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888)
-        android.graphics.Canvas(bmp).drawBitmap(LinkLogoView.render(ctx, inner, 1f), (px - inner) / 2f, (px - inner) / 2f, null)
-        android.graphics.drawable.Icon.createWithBitmap(bmp).also { chain = it }
+        val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+        Canvas(bmp).drawBitmap(LinkLogoView.connectedBitmap(ctx, inner), (px - inner) / 2f, (px - inner) / 2f, null)
+        Icon.createWithBitmap(bmp).also { chain = it }
     }
 
     /** 前台服务的通知 */
@@ -125,7 +128,6 @@ object Notifications {
      */
     fun receiving(ctx: Context, name: String, index: Int, count: Int, fileProgress: Float?) {
         createChannels(ctx)
-        main.removeCallbacksAndMessages(ID_TRANSFER)
         val progress = ((index + (fileProgress ?: 0f)) / count).coerceIn(0f, 1f)
         val pct = (progress * 100).toInt()
         val b = Notification.Builder(ctx, CH_CONNECTED)
@@ -221,10 +223,10 @@ object Notifications {
     private fun openIntent(ctx: Context, saved: List<MediaRepo.Saved>): Intent {
         val dirs = saved.map { it.dir }.distinct()
         if (saved.size > 1 && dirs.size == 1) {
-            val folder = android.provider.DocumentsContract.buildDocumentUri(
+            val folder = DocumentsContract.buildDocumentUri(
                 "com.android.externalstorage.documents", "primary:${dirs[0]}",
             )
-            val intent = Intent(Intent.ACTION_VIEW).setDataAndType(folder, android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
+            val intent = Intent(Intent.ACTION_VIEW).setDataAndType(folder, DocumentsContract.Document.MIME_TYPE_DIR)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             // 直接交给系统「文件」，不弹选择框（网盘之类的 App 也会声明能打开文件夹）
             val files = Intent(intent).setPackage("com.android.documentsui")
@@ -254,8 +256,7 @@ object Notifications {
 
     fun receiveFailed(ctx: Context) {
         batch = null
-        main.removeCallbacksAndMessages(ID_TRANSFER)
-        ctx.getSystemService(NotificationManager::class.java).cancel(ID_TRANSFER)
+        dismissTransfer(ctx)
     }
 
     /** 打开本 App 的通知设置（用户在这里开关实况通知 / 流体云）。 */

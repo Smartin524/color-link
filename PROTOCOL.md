@@ -9,7 +9,6 @@
 | mDNS（Bonjour） | 服务类型 `_colorlink._tcp`，TXT：`id=<设备 ID>`、`name=<机型>` |
 | 兜底 | Mac 记住上一次成功连接的 `IP:端口`，找不到 mDNS 时直接连 |
 | 蓝牙唤醒 | Mac 持续广播服务 UUID `7A1C3F0E-5B2D-4E8A-9C61-3D4F2B8E9A10`，手机让系统代为扫描，扫到就唤醒 App |
-
 | 敲门 | 手机醒来、换网络、蓝牙再次发现 Mac 时，发 UDP 包到 Mac 的 `8766` 端口（见下） |
 
 默认端口 `8765`，被占用时随机端口，以 mDNS 广播的为准。
@@ -55,7 +54,7 @@ ColorOS 锁屏后，Wi-Fi 芯片会过滤组播包，手机收不到 Mac 发来�
 |---|---|
 | `GET /api/logs` | 手机端日志文件（纯文本），导出诊断日志用 |
 | `GET /api/info` | `{"deviceId","name","model","android","battery","charging","dnd"}`（`dnd` 为 null 表示没开通知使用权） |
-| `GET /api/media?kind=image\|video\|audio&offset=0&limit=200` | 按加入时间倒序分页：`{"total","items":[MediaItem]}`。加 `&sort=recent` 改按拍摄时间倒序（没有拍摄时间的按加入时间），Mac 面板的最近照片用它；旧版手机忽略这个参数 |
+| `GET /api/media?kind=image\|video\|audio&offset=0&limit=200` | 按加入时间倒序分页：`{"total","items":[MediaItem]}`。加 `&sort=recent` 改按显示日期倒序（拍摄时间，没有就用修改时间，再没有用加入时间），面板的最近照片用它；旧版手机忽略这个参数。返回里还有 `generation`（媒体库代数，有增删改就会变）和 `metadataVersion`（条目字段的版本），两个都没变就不用重新拉列表 |
 | `GET /api/thumb?kind=&id=&v=<modified>&size=256` | JPEG 缩略图。手机端提前生成并缓存在磁盘上，`v` 变了就重新生成 |
 | `GET /api/file?kind=&id=` | 原文件，支持 `Range`（视频可以边下边播、随意拖动） |
 | `GET /api/events?name=<电脑名>&clientId=<UUID>&platform=macOS&receipts=1&wechat=1` | SSE 长连接。电脑在本机持久化 UUID，平台为 `macOS` 或 `windows`。手机按 UUID 识别设备，允许重名。备注仅保存在手机上。收文件、删照片时仍按来源 IP 显示电脑名。 |
@@ -70,8 +69,10 @@ ColorOS 锁屏后，Wi-Fi 芯片会过滤组播包，手机收不到 Mac 发来�
 
 ```json
 {"id":123,"kind":"image","name":"IMG_001.jpg","mime":"image/jpeg","size":2345678,
- "modified":1729500000,"added":1729500000,"width":4000,"height":3000,"duration":null,"path":"DCIM/Camera/"}
+ "taken":1729400000,"modified":1729500000,"added":1729500000,"width":4000,"height":3000,"duration":null,"path":"DCIM/Camera/"}
 ```
+
+`taken`（拍摄时间）来自照片元数据，读不到就没有这个字段。显示和分组用的日期依次取 `taken`、`modified`、`added`。
 
 ## 事件流（SSE）
 

@@ -22,14 +22,8 @@ object ShareShortcuts {
     fun label(ctx: Context, id: String) = Prefs.alias(ctx, id) ?: Prefs.sp(ctx).getString("systemName.$id", null)
 
     fun publish(ctx: Context) {
-        runCatching {
-            val sm = ctx.getSystemService(ShortcutManager::class.java)
-            val prefs = Prefs.sp(ctx)
-            val old = prefs.getString("shareComputers", null)?.lines().orEmpty().map { "pc:$it" }
-            sm.removeLongLivedShortcuts(old + listOf("mac", "magic"))
-            prefs.edit().remove("shareComputers").apply()
-            push(ctx, sm, known(ctx))
-        }.onFailure { AppLog.w(TAG, "发布分享直达失败", it) }
+        runCatching { push(ctx, ctx.getSystemService(ShortcutManager::class.java), known(ctx)) }
+            .onFailure { AppLog.w(TAG, "发布分享直达失败", it) }
     }
 
     /** 只把新连接的电脑提前，断开其他电脑不影响排序。由 LinkCore 的单线程队列调用。 */

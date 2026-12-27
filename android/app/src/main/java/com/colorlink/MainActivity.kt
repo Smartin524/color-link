@@ -1,29 +1,38 @@
 package com.colorlink
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
-import android.widget.EditText
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.provider.MediaStore
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
+import android.text.InputFilter
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.animation.PathInterpolator
 import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -60,7 +69,7 @@ class MainActivity : Activity() {
     private var insetBottom = 0
     /** 0 = 展开（大链环），1 = 收起（小链环在顶部，设置卡片可见） */
     private var collapse = 0f
-    private var collapseAnimator: android.animation.ValueAnimator? = null
+    private var collapseAnimator: ValueAnimator? = null
     private var touchDownY = 0f
     /** 这次触摸还能触发收起 / 展开（每次按下只触发一次） */
     private var swipeArmed = false
@@ -117,16 +126,12 @@ class MainActivity : Activity() {
             val groups = savedInstanceState.getStringArray("openGroups").orEmpty()
             expanded.addAll(Group.entries.filter { it.name in groups })
         }
-        // 清单里已设 excludeFromRecents，但覆盖安装前就存在的旧任务不会自动带上这个标记，这里再标一次
-        getSystemService(android.app.ActivityManager::class.java).appTasks.forEach { it.setExcludeFromRecents(true) }
         actionBar?.hide()
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
         if (!night) {
-            window.insetsController?.setSystemBarsAppearance(
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-            )
+            val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(light, light)
         }
 
         val root = LinearLayout(this).apply {
@@ -148,18 +153,18 @@ class MainActivity : Activity() {
             addView(root)
         }
         topBar = View(this).apply {
-            background = GradientDrawable().apply { setColor(bg) }
+            setBackgroundColor(bg)
             alpha = 0f
         }
         header = header().apply {
             alpha = 0f // 首次摆好位置前先隐藏，免得闪一下左上角
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyCollapse() }
         }
-        val screen = android.widget.FrameLayout(this).apply {
+        val screen = FrameLayout(this).apply {
             setBackgroundColor(bg)
             addView(scroll)
-            addView(topBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
-            addView(header, android.widget.FrameLayout.LayoutParams(
+            addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
+            addView(header, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             ))
             openSettings = label("连接设置", 15f, secondary).apply {
@@ -172,14 +177,14 @@ class MainActivity : Activity() {
                 contentDescription = "返回首页"
                 setOnClickListener { animateCollapse(0f) }
             }
-            addView(openSettings, android.widget.FrameLayout.LayoutParams(
+            addView(openSettings, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
-            addView(closeSettings, android.widget.FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.START))
+            addView(closeSettings, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.START))
             // Android 15 起强制全面屏：内容避开状态栏和导航栏
             setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars())
-                (openSettings.layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin = bars.bottom + dp(22)
-                (closeSettings.layoutParams as android.widget.FrameLayout.LayoutParams).topMargin = bars.top + dp(4)
+                (openSettings.layoutParams as FrameLayout.LayoutParams).bottomMargin = bars.bottom + dp(22)
+                (closeSettings.layoutParams as FrameLayout.LayoutParams).topMargin = bars.top + dp(4)
                 insetTop = bars.top
                 insetBottom = bars.bottom
                 scroll.setPadding(0, bars.top + dp(64), 0, bars.bottom)
@@ -192,7 +197,7 @@ class MainActivity : Activity() {
         root.isFocusableInTouchMode = true
         root.requestFocus()
         setContentView(screen)
-        startAll()
+        ConnectionControl.refresh(this)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -228,14 +233,10 @@ class MainActivity : Activity() {
      */
     override fun onStop() {
         super.onStop()
-        val interactive = getSystemService(android.os.PowerManager::class.java).isInteractive
+        val interactive = getSystemService(PowerManager::class.java).isInteractive
         if (!isChangingConfigurations && !leavingForSettings && interactive && !isFinishing) {
             finishAndRemoveTask()
         }
-    }
-
-    private fun startAll() {
-        ConnectionControl.refresh(this)
     }
 
     // region 卡片
@@ -311,20 +312,20 @@ class MainActivity : Activity() {
         collapseAnimator?.cancel()
         if (target == 0f) scroll.smoothScrollTo(0, 0)
         val layers = listOf(header, scroll)
-        collapseAnimator = android.animation.ValueAnimator.ofFloat(collapse, target).apply {
+        collapseAnimator = ValueAnimator.ofFloat(collapse, target).apply {
             duration = 420
-            interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+            interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
             addUpdateListener {
                 collapse = it.animatedValue as Float
                 applyCollapse()
             }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationStart(a: android.animation.Animator) {
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationStart(a: Animator) {
                     layers.forEach { v -> v.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
                     highRefreshRate(true)
                 }
 
-                override fun onAnimationEnd(a: android.animation.Animator) {
+                override fun onAnimationEnd(a: Animator) {
                     layers.forEach { v -> v.setLayerType(View.LAYER_TYPE_NONE, null) }
                     highRefreshRate(false)
                 }
@@ -344,13 +345,13 @@ class MainActivity : Activity() {
     }
 
     /** 展开时上划收起，收起后在设置列表顶部下拉展开：一对镜像手势，每次按下只触发一次 */
-    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
-            android.view.MotionEvent.ACTION_DOWN -> {
+            MotionEvent.ACTION_DOWN -> {
                 touchDownY = ev.rawY
                 swipeArmed = collapse == 0f || (collapse == 1f && scroll.scrollY == 0)
             }
-            android.view.MotionEvent.ACTION_MOVE -> if (swipeArmed) {
+            MotionEvent.ACTION_MOVE -> if (swipeArmed) {
                 val dy = ev.rawY - touchDownY
                 val target = when {
                     collapse == 0f && dy < -dp(48) -> 1f
@@ -361,7 +362,7 @@ class MainActivity : Activity() {
                     swipeArmed = false
                     animateCollapse(target)
                     // 取消子视图正在处理的触摸，免得同时触发点击或滚动
-                    val cancel = android.view.MotionEvent.obtain(ev).apply { action = android.view.MotionEvent.ACTION_CANCEL }
+                    val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
                     super.dispatchTouchEvent(cancel)
                     cancel.recycle()
                     return true
@@ -381,7 +382,7 @@ class MainActivity : Activity() {
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             letterSpacing = 0.08f
             setSingleLine()
-            setAutoSizeTextTypeUniformWithConfiguration(16, 26, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            setAutoSizeTextTypeUniformWithConfiguration(16, 26, 1, TypedValue.COMPLEX_UNIT_SP)
         }
         addView(codeText)
     }
@@ -399,7 +400,9 @@ class MainActivity : Activity() {
         auto("live", "流体云", { LiveUpdate.canPromote(this@MainActivity) != false }) { Notifications.openSettings(this@MainActivity) }
         manual("background", "允许完全后台行为") { ColorOS.openAppDetails(this@MainActivity) }
         manual("autostart", "自启动与关联启动") {
-            if (!ColorOS.openAutoStart(this@MainActivity)) toast("应用 → 自启动管理 / 关联启动管理 → ColorLink")
+            // 系统不让第三方直接打开这一页，只能打开设置首页再用文字引导
+            ColorOS.openSettings(this@MainActivity)
+            Toast.makeText(this@MainActivity, "应用 → 自启动管理 / 关联启动管理 → ColorLink", Toast.LENGTH_LONG).show()
         }
         manual("sleep", "关闭睡眠待机优化") { ColorOS.openBatterySettings(this@MainActivity) }
         manual("wifi", "WLAN 不自动切换流量") { ColorOS.openWifiSettings(this@MainActivity) }
@@ -413,10 +416,10 @@ class MainActivity : Activity() {
             intArrayOf(android.R.attr.state_checked),
             intArrayOf(),
         )
-        thumbTintList = android.content.res.ColorStateList(states, intArrayOf(
+        thumbTintList = ColorStateList(states, intArrayOf(
             0x66006DFF, 0x668E8E93, if (night) accent else 0xFF006DFF.toInt(), if (night) 0xFFAEAEB2.toInt() else Color.WHITE,
         ))
-        trackTintList = android.content.res.ColorStateList(states, intArrayOf(
+        trackTintList = ColorStateList(states, intArrayOf(
             0x33006DFF, 0x338E8E93, 0x66006DFF, if (night) 0xFF48484A.toInt() else 0xFFD1D1D6.toInt(),
         ))
     }
@@ -586,7 +589,7 @@ class MainActivity : Activity() {
     private fun manual(key: String, title: String, onClick: () -> Unit) {
         val box = CheckBox(this).apply {
             contentDescription = "已完成$title"
-            buttonTintList = android.content.res.ColorStateList.valueOf(accent)
+            buttonTintList = ColorStateList.valueOf(accent)
             setOnCheckedChangeListener { _, on -> Prefs.setConfirmed(this@MainActivity, key, on) }
         }
         val row = SettingsRow(this, title, trailing = box, action = onClick)
@@ -618,7 +621,7 @@ class MainActivity : Activity() {
     private fun editAlias(computer: Computer) {
         val input = EditText(this).apply {
             setSingleLine()
-            filters = arrayOf(android.text.InputFilter.LengthFilter(32))
+            filters = arrayOf(InputFilter.LengthFilter(32))
             hint = computer.systemName
             setText(Prefs.alias(context, computer.id))
             selectAll()
@@ -673,13 +676,11 @@ class MainActivity : Activity() {
         if (bold) setTypeface(typeface, Typeface.BOLD)
     }
 
-    private fun dot(color: Int, size: Int = 8) = GradientDrawable().apply {
+    private fun dot(color: Int, size: Int) = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(color)
         setSize(dp(size), dp(size))
     }
-
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -713,7 +714,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        startAll()
+        ConnectionControl.refresh(this)
         refresh()
     }
 

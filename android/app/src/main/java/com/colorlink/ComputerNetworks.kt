@@ -38,9 +38,9 @@ object ComputerNetworks {
         }
     }
 
-    /**电脑刚连上：它所在的那个 Wi-Fi 记下来（Mac 连的是手机热点就不用记） */
+    /** 电脑刚连上：它所在的那个 Wi-Fi 记下来（Mac 连的是手机热点就不用记） */
     fun remember(ctx: Context) {
-        val address = Prefs.lastComputer(ctx)?.let { runCatching { InetAddress.getByName(it) }.getOrNull() } as? Inet4Address ?: return
+        val address = Prefs.recentComputers(ctx).firstOrNull()?.let { runCatching { InetAddress.getByName(it) }.getOrNull() } as? Inet4Address ?: return
         val lan = wifiLans(ctx).firstOrNull { (toInt(address) and it.mask) == it.network } ?: return
         val known = known(ctx)
         if (lan.signature in known) return

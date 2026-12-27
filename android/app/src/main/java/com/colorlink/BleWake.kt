@@ -54,14 +54,14 @@ object BleWake {
         }
     }
 
-    /** 返回是否注册成功。重复调用没关系，系统会替换掉旧的。 */
-    private fun register(ctx: Context): Boolean {
+    /** 重复调用没关系，系统会替换掉旧的。没注册成时 scanning 不变，下次 update 再试 */
+    private fun register(ctx: Context) {
         if (!hasPermission(ctx)) {
-            AppLog.i(TAG, "未授予蓝牙扫描权限（或系统低于 Android 12），跳过蓝牙唤醒")
-            return false
+            AppLog.i(TAG, "未授予蓝牙扫描权限，跳过蓝牙唤醒")
+            return
         }
-        val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter ?: return false
-        val scanner = adapter.bluetoothLeScanner ?: return false // 蓝牙关着
+        val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter ?: return
+        val scanner = adapter.bluetoothLeScanner ?: return // 蓝牙关着
 
         // 支持硬件过滤时只在“出现 / 消失”各通知一次，否则每个广播包都会唤醒一次
         val callbackType = if (adapter.isOffloadedFilteringSupported) {
@@ -75,14 +75,12 @@ object BleWake {
             .build()
         val filters = listOf(ScanFilter.Builder().setServiceUuid(SERVICE_UUID).build())
 
-        return try {
+        try {
             val code = scanner.startScan(filters, settings, pendingIntent(ctx))
             AppLog.i(TAG, "蓝牙唤醒已注册（硬件过滤：${adapter.isOffloadedFilteringSupported}），结果 $code")
             scanning = code == 0
-            code == 0
         } catch (e: SecurityException) {
             AppLog.w(TAG, "注册蓝牙唤醒失败", e)
-            false
         }
     }
 

@@ -86,9 +86,7 @@ object LinkCore {
         app = ctx.applicationContext as Application
         AppLog.init(app)
         // 把系统记录的最近几次退出原因写进日志，事后能看出是被谁、因为什么结束的
-        ColorOS.recentExits(app, 3).forEach {
-            AppLog.i(TAG, "上次退出 ${it.timeText}：${it.reason}${if (it.wasRunningService) "（当时在前台运行）" else ""} ${it.detail}")
-        }
+        ColorOS.recentExits(app, 3).forEach { AppLog.i(TAG, "上次退出 $it") }
         if (worker.isShutdown) worker = Executors.newSingleThreadExecutor()
         media = MediaRepo(app)
         server = HttpServer(TlsIdentity.serverSocketFactory(), Api(app, media, ::transferStarted, ::transferFinished)::handle)

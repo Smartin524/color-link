@@ -96,12 +96,3 @@ fun isLan(nif: NetworkInterface): Boolean =
 fun hasLan(): Boolean = runCatching {
     NetworkInterface.getNetworkInterfaces().toList().any(::isLan)
 }.getOrDefault(true)
-
-/** 手机所有局域网 IPv4 地址（Wi-Fi、热点），设置页和通知里显示用。 */
-fun lanIpv4s(): List<String> = runCatching {
-    NetworkInterface.getNetworkInterfaces().toList()
-        .filter { it.isUp && !it.isLoopback && !isCellular(it.name) }
-        .flatMap { it.inetAddresses.toList() }
-        .filterIsInstance<Inet4Address>()
-        .mapNotNull { it.hostAddress }
-}.getOrDefault(emptyList())

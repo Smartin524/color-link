@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import org.json.JSONObject
 import java.io.IOException
 import java.io.InputStream
+import java.net.Inet4Address
 import java.net.URLConnection
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -28,13 +29,9 @@ class Api(
 
     fun handle(req: Request): Response {
         if (!Prefs.connectionEnabled(ctx)) return Response.text(503, "connection disabled")
+        // 只有这两个不需要令牌。id：电脑先用它核对“这个地址上的是不是我配对过的手机”，确认了才发令牌
         if (req.path == "/api/pair") return pair(req)
-        if (req.path == "/api/logs") {
-            return if (authorized(req)) Response.bytes(AppLog.dump().toByteArray(), "text/plain; charset=utf-8")
-            else Response.text(401, "unauthorized")
-        }
-        // 不需要令牌：Mac 先用它核对“这个地址上的是不是我配对过的手机”，确认了才发令牌
-        if (req.path == "/api/id") return Response.json(JSONObject().put("deviceId", Prefs.deviceId(ctx)).put("name", deviceName()))
+        if (req.path == "/api/id") return Response.json(identity())
         if (!authorized(req)) return Response.text(401, "unauthorized")
         return when (req.path) {
             "/api/info" -> {
@@ -50,17 +47,17 @@ class Api(
             "/api/thumb" -> transfer { thumb(req) }
             "/api/file" -> transfer { file(req) }
             "/api/events" -> events(req)
-            "/api/receipt" -> {
-                if (req.method != "POST") return Response.text(405, "POST required")
+            "/api/receipt" -> post(req) {
                 val id = req.q("id") ?: return Response.text(400, "missing id")
                 val ok = req.q("ok")?.toBooleanStrictOrNull() ?: return Response.text(400, "missing status")
                 ShareDelivery.confirm(id, ok)
                 Response.text(200, "ok")
             }
-            "/api/upload" -> transfer { upload(req) }
-            "/api/trash" -> trash(req)
+            "/api/upload" -> post(req) { transfer { upload(req) } }
+            "/api/trash" -> post(req) { trash(req) }
             "/api/shared" -> transfer { shared(req) }
             "/api/dnd" -> dnd(req)
+            "/api/logs" -> Response.bytes(AppLog.dump().toByteArray(), "text/plain; charset=utf-8")
             else -> Response.text(404, "not found")
         }
     }
@@ -83,6 +80,9 @@ class Api(
         if (actual != mode) NotifyListener.logDndRule()
         return Response.json(JSONObject().put("mode", actual ?: current))
     }
+
+    private inline fun post(req: Request, block: () -> Response): Response =
+        if (req.method == "POST") block() else Response.text(405, "use POST")
 
     /** 传输期间持锁：从开始处理到响应（包括原文件的整个流）写完为止；处理出错也会放锁 */
     private inline fun transfer(block: () -> Response): Response {
@@ -121,19 +121,14 @@ class Api(
         Prefs.resetPairCode(ctx)
         Prefs.setPaired(ctx)
         AppLog.i("ColorLink.Api", "与「${req.q("client") ?: "?"}」配对成功（${req.remote.hostAddress}）")
-        return Response.json(
-            JSONObject()
-                .put("token", Prefs.token(ctx))
-                .put("deviceId", Prefs.deviceId(ctx))
-                .put("name", deviceName()),
-        )
+        return Response.json(identity().put("token", Prefs.token(ctx)))
     }
+
+    private fun identity() = JSONObject().put("deviceId", Prefs.deviceId(ctx)).put("name", deviceName())
 
     fun info(): JSONObject {
         val bm = ctx.getSystemService(BatteryManager::class.java)
-        return JSONObject()
-            .put("deviceId", Prefs.deviceId(ctx))
-            .put("name", deviceName())
+        return identity()
             .put("model", Build.MODEL)
             .put("android", Build.VERSION.RELEASE)
             .put("battery", bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
@@ -158,11 +153,10 @@ class Api(
         val pfd = media.open(kind, id) ?: return Response.text(404, "cannot open")
         val size = pfd.statSize
         val input = ParcelFileDescriptor.AutoCloseInputStream(pfd)
-        val name = URLEncoder.encode(meta.getString("name"), "UTF-8").replace("+", "%20")
         val headers = mutableMapOf(
             "Content-Type" to meta.getString("mime"),
             "Accept-Ranges" to "bytes",
-            "Content-Disposition" to "inline; filename*=UTF-8''$name",
+            "Content-Disposition" to disposition("inline", meta.getString("name")),
         )
 
         val range = req.header("range")
@@ -196,10 +190,9 @@ class Api(
     /** 分享菜单「发送到 Mac」的文件：GET /api/shared?id=，id 来自 shared 事件 */
     private fun shared(req: Request): Response {
         val entry = req.q("id")?.let(SharedFiles::get) ?: return Response.text(404, "not found")
-        val name = URLEncoder.encode(entry.name, "UTF-8").replace("+", "%20")
         return Response(
             200,
-            mutableMapOf("Content-Type" to entry.mime, "Content-Disposition" to "attachment; filename*=UTF-8''$name"),
+            mutableMapOf("Content-Type" to entry.mime, "Content-Disposition" to disposition("attachment", entry.name)),
             Response.Body.Stream(entry.file.inputStream(), entry.file.length()) { entry.sent.addAndGet(it.toLong()) },
         )
     }
@@ -208,7 +201,7 @@ class Api(
         val name = req.q("name")?.takeIf { it.isNotBlank() } ?: req.remote.hostAddress ?: "电脑"
         // 记下电脑的地址，手机下次醒来时直接给它敲门
         val addr = req.remote
-        if (addr is java.net.Inet4Address && !addr.isLoopbackAddress) addr.hostAddress?.let { Prefs.setLastComputer(ctx, it) }
+        if (addr is Inet4Address && !addr.isLoopbackAddress) addr.hostAddress?.let { Prefs.setLastComputer(ctx, it) }
         val platform = Platform.parse(req.q("platform"), req.header("user-agent"))
         val id = Computer.identity(req.q("clientId"), platform, addr.hostAddress, name)
         val computer = Computer(id, name, platform, addr.hostAddress, System.currentTimeMillis(), Prefs.alias(ctx, id))
@@ -248,7 +241,6 @@ class Api(
      * 返回 {"trashed": 已移走数量, "pending": 是否在等手机上确认}。
      */
     private fun trash(req: Request): Response {
-        if (req.method != "POST") return Response.text(405, "use POST")
         val items = JSONObject(req.body.readBytes().decodeToString()).optJSONArray("items")
             ?: return Response.text(400, "missing items")
         val targets = (0 until items.length()).mapNotNull { i ->
@@ -263,7 +255,6 @@ class Api(
 
     /** Mac 发来的文件：POST /api/upload?name=文件名&mime=类型&batch=批次&index=序号&count=总数，请求体是文件内容。 */
     private fun upload(req: Request): Response {
-        if (req.method != "POST") return Response.text(405, "use POST")
         val name = (req.q("name") ?: "file").substringAfterLast('/')
             .replace(Regex("""[\\:*?"<>|]"""), "_").take(120).ifBlank { "file" }
         val mime = req.q("mime")?.takeIf { it.contains('/') }
@@ -292,6 +283,9 @@ class Api(
         Notifications.receivedOne(ctx, saved, batchId, index, count, EventBus.nameFor(req.remote))
         return Response.json(saved.json)
     }
+
+    private fun disposition(type: String, name: String) =
+        "$type; filename*=UTF-8''" + URLEncoder.encode(name, "UTF-8").replace("+", "%20")
 
     private fun skipFully(input: InputStream, n: Long) {
         var left = n

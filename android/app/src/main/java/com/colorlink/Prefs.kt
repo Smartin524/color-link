@@ -4,7 +4,7 @@ import android.content.Context
 import java.security.SecureRandom
 import java.util.UUID
 
-/** 本机持久化配置：设备 ID、访问令牌、配对码、运行模式。 */
+/** 本机持久化配置：设备 ID、访问令牌、配对码、开关、连过的电脑。 */
 object Prefs {
     private const val NAME = "colorlink"
     private val random = SecureRandom()
@@ -64,17 +64,14 @@ object Prefs {
         sp(ctx).edit().putBoolean("keepAlive", value).apply()
     }
 
-    /** 最近一次连上来的 Mac 的 IP，手机醒来时直接给它“敲门”。 */
-    fun lastComputer(ctx: Context): String? = sp(ctx).getString("lastMac", null)
-
-    /** 最近连上来过的几台电脑的 IP（最新的在前），手机醒来时都敲一下 */
+    /** 最近连上来过的几台电脑的 IP（最新的在前），手机醒来时都“敲”一下 */
     fun recentComputers(ctx: Context): List<String> =
-        sp(ctx).getString("recentMacs", null)?.split(',')?.filter { it.isNotBlank() } ?: listOfNotNull(lastComputer(ctx))
+        sp(ctx).getString("recentMacs", null)?.split(',')?.filter { it.isNotBlank() }.orEmpty()
 
     fun setLastComputer(ctx: Context, host: String) {
-        val recent = (listOf(host) + recentComputers(ctx).filter { it != host }).take(4)
-        if (host == lastComputer(ctx) && recent == recentComputers(ctx)) return
-        sp(ctx).edit().putString("lastMac", host).putString("recentMacs", recent.joinToString(",")).apply()
+        val old = recentComputers(ctx)
+        val recent = (listOf(host) + (old - host)).take(4)
+        if (recent != old) sp(ctx).edit().putString("recentMacs", recent.joinToString(",")).apply()
     }
 
     /** ColorOS 不让 App 查询的设置项，只能由用户设好后手动打勾。 */

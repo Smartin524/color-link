@@ -20,11 +20,11 @@ class Watchdog : JobService() {
     companion object {
         private const val JOB_ID = 1001
 
-        /** 登记一次即可；已经登记过就不动 */
         fun cancel(ctx: Context) {
             ctx.getSystemService(JobScheduler::class.java).cancel(JOB_ID)
         }
 
+        /** 登记一次即可；已经登记过就不动 */
         fun schedule(ctx: Context) {
             if (!Prefs.connectionEnabled(ctx)) return
             val js = ctx.getSystemService(JobScheduler::class.java)

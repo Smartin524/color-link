@@ -5,9 +5,9 @@
     <!-- 局域网服务 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 前台服务类型 connectedDevice 要求至少声明一个网络 / 蓝牙类权限，靠它满足 -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- 常驻与自启 -->
@@ -32,11 +32,8 @@
         android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />
 
-    <!-- Android 11+ 要声明才能看到这些系统应用的页面 -->
+    <!-- 要声明才能查到这些系统应用 -->
     <queries>
-        <package android:name="com.coloros.safecenter" />
-        <package android:name="com.oppo.safe" />
-        <package android:name="com.coloros.oppoguardelf" />
         <!-- 收到多个文件时用系统「文件」打开所在文件夹 -->
         <package android:name="com.android.documentsui" />
         <!-- 查询默认短信 App -->
