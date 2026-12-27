@@ -69,6 +69,7 @@ public sealed partial class GalleryWindow : Window
     readonly Dictionary<string, MediaItemVM> _vms = [];
     List<MediaItemVM> _current = [];
     string? _shownSignature;
+    bool _draggingOut;
 
     public GalleryWindow(LinkController link)
     {
@@ -104,10 +105,10 @@ public sealed partial class GalleryWindow : Window
                 UpdateTitle();
                 Show(); // 计数里的「手机未连接」
                 break;
-            case "Downloads":
+            case nameof(LinkController.Downloads):
                 foreach (var vm in _current) vm.Downloaded = _link.IsDownloaded(vm.Item);
                 break;
-            case nameof(LinkController.Transfer) or nameof(LinkController.LastEvent):
+            case nameof(LinkController.Transfer):
                 if (_link.Transfer is { } t) ShowStatus(t, InfoBarSeverity.Informational);
                 break;
         }
@@ -130,8 +131,7 @@ public sealed partial class GalleryWindow : Window
     void UpdateTitle()
     {
         // 标题跟着当前分类走（照片 / 视频 / 音频）+ 缩短的手机名；连没连上写在计数那里
-        var name = _link.Device?.Name ?? PairedStore.All().FirstOrDefault()?.Name;
-        WindowTitle.Text = name is null ? _kind.Title() : $"{_kind.Title()} · {PanelWindow.ShortName(name)}";
+        WindowTitle.Text = _link.PhoneName is { } name ? $"{_kind.Title()} · {PhoneNames.Short(name)}" : _kind.Title();
         Title = $"{_kind.Title()} - ColorLink";
         SendButton.IsEnabled = _link.IsConnected;
     }
@@ -151,7 +151,7 @@ public sealed partial class GalleryWindow : Window
         // 照片 / 视频按拍摄时间从新到旧（手机按加入媒体库的顺序给，拍摄时间早的可能排在前面）
         IReadOnlyList<MediaItem> items = snap?.Items ?? [];
         if (_kind != MediaKind.Audio)
-            items = items.OrderByDescending(i => i.CapturedDate).ThenByDescending(i => i.Id).ToList();
+            items = items.NewestFirst().ToList();
         var sig = $"{_kind}|{items.Count}|{items.FirstOrDefault()?.CacheKey}|{items.LastOrDefault()?.CacheKey}|{snap?.Complete}";
         var unit = _kind == MediaKind.Image ? "张" : "个";
         CountText.Text = snap is null || snap.Total == 0 ? (_link.IsConnected ? "" : "手机未连接")
@@ -323,8 +323,7 @@ public sealed partial class GalleryWindow : Window
     async Task CopyAsync(List<MediaItem> items)
     {
         ShowStatus(items.Count == 1 ? $"正在复制 {items[0].Name}…" : $"正在复制 {items.Count} 项…", InfoBarSeverity.Informational);
-        bool ok = await _link.CopyToClipboardAsync(items);
-        ShowStatus(ok ? _link.LastEvent ?? "已复制" :_link.LastEvent ?? "复制失败", ok ? InfoBarSeverity.Success : InfoBarSeverity.Error);
+        ShowOutcome(await _link.CopyToClipboardAsync(items));
     }
 
     async Task SaveAsync(List<MediaItem> items)
@@ -361,8 +360,7 @@ public sealed partial class GalleryWindow : Window
             DefaultButton = ContentDialogButton.Close,
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        var msg = await _link.TrashAsync(items);
-        ShowStatus(msg, msg.StartsWith("删除失败") ? InfoBarSeverity.Error : InfoBarSeverity.Success);
+        ShowOutcome(await _link.TrashAsync(items));
     }
 
     /// <summary>拖出到资源管理器 / 微信等：松手时才去下载原图</summary>
@@ -374,6 +372,7 @@ public sealed partial class GalleryWindow : Window
             e.Cancel = true;
             return;
         }
+        _draggingOut = true;
         e.Data.RequestedOperation = DataPackageOperation.Copy;
         e.Data.SetDataProvider(StandardDataFormats.StorageItems, async request =>
         {
@@ -395,12 +394,13 @@ public sealed partial class GalleryWindow : Window
         });
     }
 
+    void Grid_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs e) => _draggingOut = false;
+
     // MARK: 发送到手机
 
     void Root_DragOver(object sender, DragEventArgs e)
     {
-        // 从本窗口拖出去的不算
-        if (e.DataView.Properties.ContainsKey("ColorLinkInternal")) return;
+        if (_draggingOut) return; // 手机上的照片正从本窗口往外拖，不用再发回手机
         bool ok = _link.IsConnected && (e.DataView.Contains(StandardDataFormats.StorageItems) || e.DataView.Contains(StandardDataFormats.Bitmap));
         e.AcceptedOperation = ok ? DataPackageOperation.Copy : DataPackageOperation.None;
         if (ok) e.DragUIOverride.Caption = "发送到手机";
@@ -412,8 +412,7 @@ public sealed partial class GalleryWindow : Window
         List<string> paths;
         try { paths = await DropContent.FilesAsync(e.DataView); }
         finally { deferral.Complete(); }
-        await _link.SendAsync(paths);
-        ShowStatus(_link.LastEvent ?? "已发送", InfoBarSeverity.Success);
+        ShowOutcome(await _link.SendAsync(paths));
     }
 
     async void Send_Click(object sender, RoutedEventArgs e)
@@ -422,8 +421,7 @@ public sealed partial class GalleryWindow : Window
         picker.FileTypeFilter.Add("*");
         var files = await picker.PickMultipleFilesAsync();
         if (files is null || files.Count == 0) return;
-        await _link.SendAsync(files.Select(f => f.Path).ToList());
-        ShowStatus(_link.LastEvent ?? "已发送", InfoBarSeverity.Success);
+        ShowOutcome(await _link.SendAsync(files.Select(f => f.Path).ToList()));
     }
 
     async void Refresh_Click(object sender, RoutedEventArgs e)
@@ -437,6 +435,11 @@ public sealed partial class GalleryWindow : Window
     {
         Directory.CreateDirectory(AppDirs.Downloads);
         Platform.Open(AppDirs.Downloads);
+    }
+
+    void ShowOutcome(Outcome? outcome)
+    {
+        if (outcome is not null) ShowStatus(outcome.Text, outcome.Ok ? InfoBarSeverity.Success : InfoBarSeverity.Error);
     }
 
     void ShowStatus(string text, InfoBarSeverity severity, IReadOnlyList<string>? reveal = null)

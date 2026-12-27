@@ -21,6 +21,30 @@ public interface IPlatform
 
 public enum LinkState { Searching, NeedsPairing, Connecting, Connected, Retrying, Paused }
 
+/// <summary>要用户处理才能恢复的问题，连上之前一直显示在面板上</summary>
+public enum LinkProblem
+{
+    /// <summary>手机上点了「取消所有配对」</summary>
+    Unpaired,
+    /// <summary>手机重装过 ColorLink，或者有别的设备冒充这台手机</summary>
+    CertChanged,
+    /// <summary>手机在线、但 ColorLink 的端口拒绝连接超过 5 分钟</summary>
+    PhoneAppDown,
+}
+
+public static class LinkProblemExtensions
+{
+    public static string Text(this LinkProblem p) => p switch
+    {
+        LinkProblem.Unpaired => "手机已取消配对，请重新配对",
+        LinkProblem.CertChanged => "手机证书变了，请重新配对",
+        _ => "手机上的 ColorLink 没在运行",
+    };
+}
+
+/// <summary>一次操作的结果和给用户看的一句话</summary>
+public sealed record Outcome(bool Ok, string Text);
+
 /// <summary>
 /// 连接状态机：找手机 → 连接 → 订阅事件 → 断了就退避重连。整个过程无需人工干预。
 ///
@@ -119,15 +143,17 @@ public sealed class LinkController : INotifyPropertyChanged
     IReadOnlyList<DiscoveredPhone> _discovered = [];
     public IReadOnlyList<DiscoveredPhone> Discovered { get => _discovered; private set => Set(ref _discovered, value); }
 
-    bool _phoneAppDown;
-    /// <summary>手机在线、但上面的 ColorLink 没在运行（端口拒绝连接超过 5 分钟）</summary>
-    public bool PhoneAppDown { get => _phoneAppDown; private set => Set(ref _phoneAppDown, value); }
+    LinkProblem? _problem;
+    public LinkProblem? Problem { get => _problem; private set => Set(ref _problem, value); }
 
     PhoneClient? _client;
     public PhoneClient? Client { get => _client; private set => Set(ref _client, value); }
 
     PairedPhone? _device;
     public PairedPhone? Device { get => _device; private set => Set(ref _device, value); }
+
+    /// <summary>手机名；没连上时用上次配对的那台，没配过对是 null</summary>
+    public string? PhoneName => Device?.Name ?? PairedStore.All().FirstOrDefault()?.Name;
 
     DeviceInfo? _info;
     public DeviceInfo? Info { get => _info; private set { _info = value; Raise(nameof(Info)); } }
@@ -147,8 +173,27 @@ public sealed class LinkController : INotifyPropertyChanged
     /// <summary>每次连上换一个新值，界面据此刷新列表</summary>
     public Guid ConnectionId { get => _connectionId; private set => Set(ref _connectionId, value); }
 
-    string? _lastEvent;
-    public string? LastEvent { get => _lastEvent; private set => Set(ref _lastEvent, value); }
+    string? _notice;
+    /// <summary>面板上临时显示的一句话（多半是失败原因），几秒后自动消失</summary>
+    public string? Notice { get => _notice; private set => Set(ref _notice, value); }
+
+    int _noticeId;
+
+    async void Say(string text)
+    {
+        int id = ++_noticeId;
+        Notice = text;
+        await Task.Delay(4000);
+        if (id == _noticeId) Notice = null;
+    }
+
+    /// <summary>操作失败：面板上提示并记日志，返回给调用的界面</summary>
+    Outcome Failed(string text)
+    {
+        AppLog.Write(text);
+        Say(text);
+        return new Outcome(false, text);
+    }
 
     IReadOnlyList<MediaItem> _recent = [];
     /// <summary>手机上最新的三张照片，显示在托盘面板里</summary>
@@ -215,6 +260,16 @@ public sealed class LinkController : INotifyPropertyChanged
         Library = new MediaLibrary(deviceId);
     }
 
+    /// <summary>配对没了：不再显示这台手机的任何东西</summary>
+    void ClearDevice()
+    {
+        Device = null;
+        Library = null;
+        Thumbs = null;
+        Info = null;
+        ConnectionId = Guid.NewGuid();
+    }
+
     // MARK: 锁屏 / 睡眠
 
     /// <summary>电脑睡眠前主动断开（否则手机要等 TCP 重传放弃、十几分钟后才知道电脑走了）</summary>
@@ -261,6 +316,7 @@ public sealed class LinkController : INotifyPropertyChanged
         var (r, cert) = await PhoneClient.PairAsync(endpoint, code.Trim(), ClientName);
         PairedStore.Save(new PairedPhone { DeviceId = r.DeviceId, Name = r.Name, Token = r.Token, LastEndpoint = endpoint, CertSha256 = cert });
         AppLog.Write($"和「{r.Name}」配对成功，证书 {cert[..16]}…");
+        Problem = null;
         Wake();
     }
 
@@ -270,11 +326,7 @@ public sealed class LinkController : INotifyPropertyChanged
         {
             PairedStore.Remove(d.DeviceId);
             _knocked.Remove(d.DeviceId);
-            Device = null;
-            Library = null;
-            Thumbs = null;
-            Info = null;
-            ConnectionId = Guid.NewGuid();
+            ClearDevice();
             AppLog.Write($"取消和「{d.Name}」的配对");
         }
         _streamCts?.Cancel();
@@ -284,6 +336,7 @@ public sealed class LinkController : INotifyPropertyChanged
         Client = null;
         Recent = [];
         Dnd = null;
+        Problem = null;
         State = LinkState.Searching;
         Wake();
     }
@@ -300,12 +353,12 @@ public sealed class LinkController : INotifyPropertyChanged
         if (await PortProbe.CheckAsync(ep.Host, ep.Port) != PortProbe.Result.Refused)
         {
             _refusedSince = null;
-            PhoneAppDown = false;
+            if (Problem == LinkProblem.PhoneAppDown) Problem = null;
             return;
         }
         var since = _refusedSince ??= DateTimeOffset.Now;
-        if (PhoneAppDown || DateTimeOffset.Now - since < TimeSpan.FromMinutes(5)) return;
-        PhoneAppDown = true;
+        if (Problem == LinkProblem.PhoneAppDown || DateTimeOffset.Now - since < TimeSpan.FromMinutes(5)) return;
+        Problem = LinkProblem.PhoneAppDown;
         AppLog.Write($"手机在线，但 ColorLink 没在运行（{ep} 拒绝连接已超过 5 分钟）");
         _platform.Notify("手机上的 ColorLink 没在运行", "可能被系统停掉了，在手机上打开一下 ColorLink 就能恢复");
     }
@@ -354,6 +407,7 @@ public sealed class LinkController : INotifyPropertyChanged
             StateDetail = phone.Name;
             State = LinkState.Connecting;
             var c = new PhoneClient(endpoint, phone.Token, phone.CertSha256, ClientName);
+            var reason = phone.Name;
             try
             {
                 var info = await c.InfoAsync(TimeSpan.FromSeconds(4));
@@ -379,7 +433,7 @@ public sealed class LinkController : INotifyPropertyChanged
                 Dnd = DndModeExtensions.Parse(info.Dnd);
                 ConnectionId = Guid.NewGuid();
                 _refusedSince = null;
-                PhoneAppDown = false;
+                Problem = null;
                 StateDetail = p.Name;
                 State = LinkState.Connected;
                 backoff = 1;
@@ -397,29 +451,22 @@ public sealed class LinkController : INotifyPropertyChanged
                 if (PairedStore.All().Any(saved => saved.DeviceId == phone.DeviceId && saved.Token == phone.Token))
                 {
                     PairedStore.Remove(phone.DeviceId);
-                    if (Library?.DeviceId == phone.DeviceId)
-                    {
-                        Device = null;
-                        Library = null;
-                        Thumbs = null;
-                        Info = null;
-                        ConnectionId = Guid.NewGuid();
-                    }
+                    if (Library?.DeviceId == phone.DeviceId) ClearDevice();
+                    Problem = LinkProblem.Unpaired;
                 }
-                LastEvent = "手机已取消配对，请重新配对";
             }
             catch (Exception) when (c.Pin.Mismatch)
             {
                 // 手机重装过 ColorLink（证书跟着换了），或者有别的设备冒充这台手机。令牌没有发出去
                 AppLog.Write($"{endpoint} 的证书和配对时不一样，没有连接");
-                LastEvent = "手机证书变了，请重新配对";
+                Problem = LinkProblem.CertChanged;
             }
             catch (Exception e)
             {
                 // 锁屏 / 睡眠、收到敲门时是自己取消的，不算失败
                 if (!Paused && e is not OperationCanceledException)
                 {
-                    LastEvent = e.Message;
+                    reason = e.Message;
                     AppLog.Write($"连接 {endpoint} 失败：{e.GetType().Name} {e.Message}");
                 }
             }
@@ -441,7 +488,7 @@ public sealed class LinkController : INotifyPropertyChanged
                 Dnd = null;
             }
             c.Dispose();
-            StateDetail = LastEvent ?? phone.Name;
+            StateDetail = reason;
             State = LinkState.Retrying;
             if (_knocked.Count > 0) continue; // 手机刚敲过门，不用等
             await PauseAsync(backoff);
@@ -521,7 +568,6 @@ public sealed class LinkController : INotifyPropertyChanged
 
             case PhoneEvent.Screenshot s:
                 AppLog.Write($"收到截图事件 {s.Item.Name}");
-                LastEvent = $"收到截图 {s.Item.Name}";
                 _ = RefreshRecentAsync();
                 if (AutoCopyScreenshots) _ = CopyScreenshotAsync(s.Item, c);
                 break;
@@ -540,12 +586,11 @@ public sealed class LinkController : INotifyPropertyChanged
                 catch (Exception e)
                 {
                     _ = c.ConfirmAsync(cb.Receipt, false);
-                    LastEvent = $"手机文字复制失败：{e.Message}";
+                    Failed($"手机文字复制失败：{e.Message}");
                     break;
                 }
                 _ = c.ConfirmAsync(cb.Receipt, true);
                 _platform.Notify("已收到手机发来的文字", cb.Text);
-                LastEvent = "手机文字已复制到剪贴板";
                 break;
         }
     }
@@ -556,16 +601,12 @@ public sealed class LinkController : INotifyPropertyChanged
         {
             var data = await c.ScreenshotDataAsync(item);
             if (Client != c || !AutoCopyScreenshots) return;
-            if (await _platform.CopyImageAsync(data))
-            {
-                _platform.Notify("截图已复制", "可以直接 Ctrl+V 粘贴");
-                LastEvent = "截图已复制到剪贴板";
-            }
-            else LastEvent = "截图复制失败";
+            if (await _platform.CopyImageAsync(data)) _platform.Notify("截图已复制", "可以直接 Ctrl+V 粘贴");
+            else Failed("截图复制失败");
         }
         catch (Exception e)
         {
-            LastEvent = $"截图下载失败：{e.Message}";
+            Failed($"截图下载失败：{e.Message}");
         }
     }
 
@@ -581,11 +622,7 @@ public sealed class LinkController : INotifyPropertyChanged
                      (isSms ? (code is null ? "，没有识别出验证码" : $"，识别出验证码{(AutoCopyCodes ? "并已复制" : "")}") : ""));
         if (code is not null)
         {
-            if (AutoCopyCodes)
-            {
-                _platform.CopyText(code);
-                LastEvent = $"验证码 {code} 已复制";
-            }
+            if (AutoCopyCodes) _platform.CopyText(code);
             _platform.Notify($"验证码 {code}{(AutoCopyCodes ? "（已复制）" : "")}", $"{n.Title}：{n.Text}", tag: n.Key);
         }
         else
@@ -638,7 +675,6 @@ public sealed class LinkController : INotifyPropertyChanged
         if (saved.Count == 0)
         {
             _platform.Notify("接收文件失败", "请检查连接和可用空间");
-            LastEvent = "手机分享的文件没取到";
             return;
         }
         var images = saved.Where(MimeTypes.IsImage).ToList();
@@ -648,7 +684,6 @@ public sealed class LinkController : INotifyPropertyChanged
             : images.Count == saved.Count ? $"{saved.Count} 张图片" : $"{saved.Count} 个文件";
         _platform.Notify($"收到手机分享的{what}", (copied ? "已复制，可以直接 Ctrl+V 粘贴；" : "") + "点按在资源管理器中显示",
             image: images.FirstOrDefault(), reveal: saved);
-        LastEvent = $"收到手机分享的{what}";
     }
 
     // MARK: 最近照片 / 电量
@@ -662,7 +697,7 @@ public sealed class LinkController : INotifyPropertyChanged
             // 旧版手机只按「拍摄，没有就加入」排，刚从微信存的旧图会占满前三张
             var page = await c.MediaAsync(MediaKind.Image, 0, 12, recent: true);
             if (Client == c)
-                Recent = page.Items.OrderByDescending(i => i.CapturedDate).ThenByDescending(i => i.Id).Take(3).ToList();
+                Recent = page.Items.NewestFirst().Take(3).ToList();
         }
         catch { /* 下次再说 */ }
     }
@@ -694,21 +729,14 @@ public sealed class LinkController : INotifyPropertyChanged
             var actual = await c.SetDndAsync(target);
             if (Client != c) return;
             Dnd = actual;
-            if (actual.IsOn() == target.IsOn())
-            {
-                LastEvent = target.IsOn() ? "免打扰已开" : "免打扰已关";
-            }
-            else
-            {
-                // 手机上手动开的勿扰，电脑只能关自己开的那个
-                LastEvent = target.IsOn() ? "手机没有开启免打扰" : "免打扰是在手机上开的，电脑关不掉";
-                AppLog.Write($"免打扰没改成：想要 {target.Title()}，手机是 {actual.Title()}");
-            }
+            if (actual.IsOn() == target.IsOn()) return;
+            // 手机上手动开的勿扰，电脑只能关自己开的那个
+            Say(target.IsOn() ? "手机没有开启免打扰" : "免打扰是在手机上开的，电脑关不掉");
+            AppLog.Write($"免打扰没改成：想要 {target.Title()}，手机是 {actual.Title()}");
         }
         catch (Exception e)
         {
-            LastEvent = $"免打扰设置失败：{e.Message}";
-            AppLog.Write($"免打扰设置失败：{e.Message}");
+            Failed($"免打扰设置失败：{e.Message}");
         }
     }
 
@@ -781,6 +809,9 @@ public sealed class LinkController : INotifyPropertyChanged
 
     // MARK: 已下载
 
+    /// <summary>下载过的照片 → 本机文件。多了一项时发 PropertyChanged，界面据此更新对勾</summary>
+    public IReadOnlyDictionary<string, string> Downloads => _downloads;
+
     string DownloadKey(MediaItem item) => $"{Device?.DeviceId ?? Library?.DeviceId ?? ""}/{item.CacheKey}";
 
     /// <summary>这张照片下载到本机的文件；文件被删了就当没下载过</summary>
@@ -793,21 +824,21 @@ public sealed class LinkController : INotifyPropertyChanged
     public async Task<string> DownloadAsync(MediaItem item, string dir)
     {
         if (LocalCopy(item) is { } local) return local;
-        var c = Client ?? throw new PhoneException(PhoneErrorKind.StreamEnded);
+        var c = Client ?? throw new PhoneException(PhoneErrorKind.NotConnected);
         var key = DownloadKey(item);
         var path = await c.DownloadAsync(item, dir);
         _downloads[key] = path;
         _settings.SetMap("downloads", _downloads);
-        Raise("Downloads");
+        Raise(nameof(Downloads));
         return path;
     }
 
     // MARK: 删除
 
-    /// <summary>把手机上的照片 / 视频移到「最近删除」。返回给界面显示的一句话</summary>
-    public async Task<string> TrashAsync(IReadOnlyList<MediaItem> items)
+    /// <summary>把手机上的照片 / 视频移到「最近删除」</summary>
+    public async Task<Outcome> TrashAsync(IReadOnlyList<MediaItem> items)
     {
-        if (Client is not { } c) return "手机未连接";
+        if (Client is not { } c) return new Outcome(false, "手机未连接");
         try
         {
             var r = await c.TrashAsync(items);
@@ -816,11 +847,11 @@ public sealed class LinkController : INotifyPropertyChanged
                 foreach (var g in items.GroupBy(i => i.Kind))
                     Library?.Remove(g.Select(i => i.Id).ToHashSet(), g.Key);
             await RefreshRecentAsync();
-            return r.Pending ? "请在手机上确认删除" : "已移到手机的「最近删除」";
+            return new Outcome(true, r.Pending ? "请在手机上确认删除" : "已移到手机的「最近删除」");
         }
         catch (Exception e)
         {
-            return $"删除失败：{e.Message}";
+            return Failed($"删除失败：{e.Message}");
         }
     }
 
@@ -838,7 +869,7 @@ public sealed class LinkController : INotifyPropertyChanged
     public async Task<string> OriginalAsync(MediaItem item)
     {
         if (CachedOriginal(item) is { } local) return local;
-        var c = Client ?? throw new PhoneException(PhoneErrorKind.StreamEnded);
+        var c = Client ?? throw new PhoneException(PhoneErrorKind.NotConnected);
         var dir = OriginalDirectory(item);
         var cached = Path.Combine(dir, PhoneClient.SafeFileName(item.Name));
         var tmp = await c.DownloadAsync(item, Path.Combine(AppDirs.Caches, "originals", "tmp"));
@@ -848,53 +879,50 @@ public sealed class LinkController : INotifyPropertyChanged
     }
 
     /// <summary>下载原图存到「文档\Colorlink」</summary>
-    public async Task<bool> SaveToDownloadsAsync(MediaItem item)
+    public async Task<Outcome> SaveToDownloadsAsync(MediaItem item)
     {
         try
         {
-            var path = await DownloadAsync(item, AppDirs.Downloads);
-            LastEvent = $"已存到 文档\\Colorlink：{Path.GetFileName(path)}";
-            return true;
+            await DownloadAsync(item, AppDirs.Downloads);
+            return new Outcome(true, "已存到「文档\\Colorlink」");
         }
         catch (Exception e)
         {
-            LastEvent = $"下载失败：{e.Message}";
-            return false;
+            return Failed($"下载失败：{e.Message}");
         }
     }
 
     /// <summary>一张图片：放图片数据，哪里都能粘贴；多项：放文件，粘贴到资源管理器、微信等会是多个文件</summary>
-    public async Task<bool> CopyToClipboardAsync(IReadOnlyList<MediaItem> items)
+    public async Task<Outcome> CopyToClipboardAsync(IReadOnlyList<MediaItem> items)
     {
         try
         {
             var paths = new List<string>();
             foreach (var item in items) paths.Add(await OriginalAsync(item));
             bool ok = paths.Count == 1 && items[0].Kind == MediaKind.Image ? await _platform.CopyImageAsync(paths[0]) : await _platform.CopyFilesAsync(paths);
-            LastEvent = ok ? $"已复制 {(items.Count == 1 ? items[0].Name : $"{items.Count} 项")}" : "复制失败";
-            return ok;
+            return ok ? new Outcome(true, $"已复制 {(items.Count == 1 ? items[0].Name : $"{items.Count} 项")}") : Failed("复制失败");
         }
         catch (Exception e)
         {
-            LastEvent = $"下载失败：{e.Message}";
-            return false;
+            return Failed($"复制失败：{e.Message}");
         }
     }
 
-    /// <summary>把拖进来的文件发给手机。文件夹会被跳过。</summary>
-    public async Task SendAsync(IReadOnlyList<string> paths)
+    /// <summary>把拖进来的文件发给手机。文件夹会被跳过；没有可发的文件、或中途又开始发新的一批时返回 null</summary>
+    public async Task<Outcome?> SendAsync(IReadOnlyList<string> paths)
     {
         var files = paths.Where(File.Exists).ToList();
-        if (files.Count == 0) return;
+        if (files.Count == 0) return null;
         var batch = _currentSend = Guid.NewGuid();
         if (Client is not { } c)
         {
             Transfer = "手机未连接";
             await Task.Delay(1500);
             if (_currentSend == batch) Transfer = null;
-            return;
+            return new Outcome(false, "手机未连接");
         }
         int done = 0;
+        string? failure = null;
         for (int i = 0; i < files.Count; i++)
         {
             var name = Path.GetFileName(files[i]);
@@ -913,18 +941,21 @@ public sealed class LinkController : INotifyPropertyChanged
             }
             catch (Exception e)
             {
-                LastEvent = $"发送 {name} 失败：{e.Message}";
+                failure = $"发送 {name} 失败：{e.Message}";
                 AppLog.Write($"发送文件失败：{e.Message}");
             }
             finally { active = false; }
         }
-        if (_currentSend != batch) return;
-        Transfer = done == files.Count ? "已发送到手机 ✓" : $"已发送 {done}/{files.Count}";
         AppLog.Write($"发送文件到手机：成功 {done}/{files.Count}");
-        LastEvent = Transfer;
+        if (_currentSend != batch) return null;
+        var outcome = failure is null ? new Outcome(true, "已发送到手机 ✓")
+            : new Outcome(false, files.Count == 1 ? failure : $"已发送 {done}/{files.Count}，{failure}");
+        Transfer = failure is null ? outcome.Text : done == 0 ? "发送失败" : $"已发送 {done}/{files.Count}";
         await RefreshRecentAsync();
         await Task.Delay(1500);
         if (_currentSend == batch) Transfer = null;
+        if (failure is not null) Say(failure);
+        return outcome;
     }
 
     // MARK: 诊断日志
@@ -939,7 +970,7 @@ public sealed class LinkController : INotifyPropertyChanged
         {
             $"导出时间：{DateTimeOffset.Now}",
             $"Windows：{Environment.OSVersion.VersionString}",
-            $"状态：{State} {StateDetail}",
+            $"状态：{State} {StateDetail} {Problem?.Text()}",
             $"手机：{Device?.Name ?? "未配对"} {Client?.Endpoint}",
             $"手机信息：{(Info is { } i ? $"{i.Model} / Android {i.Android} / 电量 {i.Battery ?? -1}%" : "无")}",
             $"设置：截图自动复制={AutoCopyScreenshots} 同步通知={MirrorNotifications} 验证码自动复制={AutoCopyCodes} 不弹提醒={QuietNotifications}",

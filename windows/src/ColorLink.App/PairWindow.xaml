@@ -20,9 +20,10 @@
         <StackPanel Grid.Row="1" Padding="24,4,24,24" Spacing="14">
 
             <ComboBox x:Name="PhonePicker" Header="手机" HorizontalAlignment="Stretch" SelectionChanged="PhonePicker_SelectionChanged" />
-            <TextBox x:Name="AddressBox" Header="地址" PlaceholderText="192.168.1.23:8765" Visibility="Collapsed" />
+            <TextBox x:Name="AddressBox" Header="地址" PlaceholderText="192.168.1.23:8765" Visibility="Collapsed"
+                     TextChanged="Input_TextChanged" KeyDown="Input_KeyDown" />
             <TextBox x:Name="CodeBox" Header="配对码" PlaceholderText="手机上显示的 6 位数字" MaxLength="6"
-                     InputScope="Number" TextChanged="CodeBox_TextChanged" KeyDown="CodeBox_KeyDown" />
+                     InputScope="Number" TextChanged="Input_TextChanged" KeyDown="Input_KeyDown" />
 
             <InfoBar x:Name="ErrorBar" Severity="Error" IsClosable="False" IsOpen="False" />
 

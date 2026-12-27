@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace ColorLink.Core;
 
@@ -57,6 +58,24 @@ public sealed record MediaItem
             long ts = new[] { Taken, Modified, Added }.FirstOrDefault(v => v is > 0) ?? 0;
             return DateTimeOffset.FromUnixTimeSeconds(ts);
         }
+    }
+}
+
+public static class MediaItemExtensions
+{
+    /// <summary>从新到旧。相册窗口和面板的「最近照片」用同一个顺序</summary>
+    public static IEnumerable<MediaItem> NewestFirst(this IEnumerable<MediaItem> items) =>
+        items.OrderByDescending(i => i.CapturedDate).ThenByDescending(i => i.Id);
+}
+
+public static class PhoneNames
+{
+    /// <summary>显示用的短名字：去掉品牌前缀和版本后缀，「OPPO Find X9 Ultra 卫星通信版」→「Find X9 Ultra」</summary>
+    public static string Short(string name)
+    {
+        var s = Regex.Replace(name.Trim(), @"^(OPPO|OnePlus|realme)\s+", "", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\s+\S*版$", "");
+        return s.Length > 0 ? s : name;
     }
 }
 
@@ -161,7 +180,7 @@ public abstract record PhoneEvent
     public sealed record Unknown(string Name) : PhoneEvent;
 }
 
-public enum PhoneErrorKind { Http, Unauthorized, BadPairingCode, BadAddress, StreamEnded, Timeout, CertMismatch }
+public enum PhoneErrorKind { Http, Unauthorized, BadPairingCode, BadAddress, StreamEnded, Timeout, CertMismatch, NotConnected }
 
 public sealed class PhoneException(PhoneErrorKind kind, string? detail = null, int status = 0, Exception? inner = null)
     : Exception(Describe(kind, detail, status), inner)
@@ -178,6 +197,7 @@ public sealed class PhoneException(PhoneErrorKind kind, string? detail = null, i
         PhoneErrorKind.StreamEnded => "连接被手机关闭",
         PhoneErrorKind.Timeout => "连接超时",
         PhoneErrorKind.CertMismatch => "手机证书变了，请重新配对",
+        PhoneErrorKind.NotConnected => "手机未连接",
         _ => detail ?? kind.ToString(),
     };
 }

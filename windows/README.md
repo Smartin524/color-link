@@ -23,7 +23,7 @@ windows/
 | Mac | Windows |
 |---|---|
 | 状态栏图标 + 液态玻璃面板 | 托盘图标（左键面板、右键菜单）+ Acrylic 面板；连上是彩色链环，断开是跟任务栏深浅色走的淡色链环 |
-| 拖文件时面板自动弹出 | 拖到面板或相册窗口；资源管理器右键第一级 **「发送到 手机名」**（需装右键菜单，见下文）或 **「发送到 → ColorLink 手机」**；菜单里「发送文件到手机…」 |
+| 拖文件时面板自动弹出 | 拖到面板或相册窗口；资源管理器右键 **「发送到 手机名」**（需装右键菜单，见下文；没装时是「发送到 → ColorLink 手机」）；菜单里「发送文件到手机…」 |
 | Bonjour（NWBrowser） | Zeroconf 定时查询（没找到 4 秒一次，找到后 20 秒一次；网络变化时立刻查） |
 | URLSession + 证书指纹 | HttpClient（SocketsHttpHandler）+ 同样的 SHA-256 指纹固定 |
 | AVPlayer + 本机转发 | MediaPlayerElement + 同样的 127.0.0.1 转发（随机路径） |
@@ -72,8 +72,9 @@ dotnet publish src/ColorLink.App -c Release -r win-x64 -o "$env:LOCALAPPDATA\Pro
 - 菜单标题用手机名：ColorLink 把缩短后的名字写在程序目录的 `phone-name.txt`。菜单程序带包标识运行，AppData 和 HKCU 是包私有的视图，读不到 ColorLink 的数据，只有程序目录两边看到的是同一份。
 - 点菜单后，ColorLinkShell 用 breakaway 方式启动 `ColorLink.exe --send`，让它跑在包环境外面，才能把文件转给正在运行的 ColorLink。
 - 安装目录换了要重新运行脚本（注册时记下了外部位置）。
+- 入口只留一个：ColorLink 每次启动时检查，装了这个菜单就删掉「发送到」里的「ColorLink 手机」，没装就加上。
 
-启动参数：`--background`（开机自启用，不弹窗）、`--send 文件…`（「发送到」用）。程序只运行一份，再次启动会把参数交给正在运行的那份。
+启动参数：`--background`（开机自启用，不弹窗）、`--send 文件…`（右键菜单用）。程序只运行一份，再次启动会把参数交给正在运行的那份。
 
 ## 没有手机时：Windows + 模拟手机
 
@@ -90,7 +91,7 @@ python mock/mock_phone.py --code 123456
 dotnet run --project windows/tools/clcheck -- --code 123456 --trigger
 ```
 
-调试 App 又不想动正式数据时，设置 `COLORLINK_DATA` 指向一个临时目录：配对、缓存、下载都放在那里，也不会写开机自启和「发送到」菜单。
+调试 App 又不想动正式数据时，设置 `COLORLINK_DATA` 指向一个临时目录：配对、缓存、下载都放在那里，也不会写开机自启和右键菜单。
 
 ```powershell
 $env:COLORLINK_DATA = "$env:TEMP\colorlink-dev"; .\src\ColorLink.App\bin\Debug\net10.0-windows10.0.22621.0\win-x64\ColorLink.exe
@@ -118,10 +119,11 @@ dotnet test windows/tests/ColorLink.Core.Tests
 | 系统通知（含点按在资源管理器中显示） | ⚠️ 已编译，没有截图核对 |
 | 锁屏 / 睡眠断开、解锁重连 | ⚠️ 已编译，需要实测 |
 | 蓝牙广播 | ⚠️ 开发机蓝牙不支持外围设备角色（RadioNotAvailable），没测到 |
+| 12 月 27 日的整理（面板显示失败原因、发送结果按成败提示、右键入口只留一个） | ⚠️ 在 Mac 上改的，还没编译和运行过 |
 | 连真手机 | ⚠️ 手机日志里见过和 Mac 同时连着（11 月 23–24 日）；各项功能还没逐项实测 |
 
 ## 已知限制 / 下一步
 
-- 拖文件到托盘图标时面板不会自动弹出（Windows 不给通知区域图标发拖拽消息），改用「发送到」菜单和拖到面板 / 相册窗口。
+- 拖文件到托盘图标时面板不会自动弹出（Windows 不给通知区域图标发拖拽消息），改用右键菜单和拖到面板 / 相册窗口。
 - 相册里没有恢复 EXIF 拍摄日期（Mac 端的 `ImageCaptureDate`），旧照片没有拍摄时间时按修改时间分组。
 - 按住空格快速预览（Mac 的 Quick Look）还没做，双击用系统「照片」打开原图。

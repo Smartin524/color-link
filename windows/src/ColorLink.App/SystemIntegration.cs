@@ -1,5 +1,6 @@
 using ColorLink.Core;
 using Microsoft.Win32;
+using Windows.Management.Deployment;
 
 namespace ColorLink.App;
 
@@ -36,49 +37,43 @@ static class Autostart
 }
 
 /// <summary>
-/// 资源管理器右键「发送到」菜单里的「ColorLink 手机」：选中文件 → 发送到 → 发给手机。
-/// 实际是在 shell:sendto 里放一个快捷方式，指向 ColorLink.exe --send；ColorLink 只允许一个实例，
-/// 第二个实例把文件列表转给正在运行的那个。
+/// 资源管理器右键里「发给手机」的入口，只留一个：装了第一级菜单（ColorLinkShell，见 tools/context-menu.ps1）就用它；
+/// 没装就在「发送到」子菜单里放一个快捷方式，指向 ColorLink.exe --send。
+/// ColorLink 只允许一个实例，第二个实例把文件列表转给正在运行的那个。
 /// </summary>
 static class SendToShortcut
 {
     static string LinkPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.SendTo), "ColorLink 手机.lnk");
 
-    public static bool Enabled
-    {
-        get => File.Exists(LinkPath);
-        set
-        {
-            if (!value)
-            {
-                File.Delete(LinkPath);
-                return;
-            }
-            // WScript.Shell 是系统自带的 COM 组件，用它建快捷方式最省事
-            var type = Type.GetTypeFromProgID("WScript.Shell") ?? throw new InvalidOperationException("没有 WScript.Shell");
-            dynamic shell = Activator.CreateInstance(type)!;
-            dynamic link = shell.CreateShortcut(LinkPath);
-            link.TargetPath = Environment.ProcessPath;
-            link.Arguments = "--send";
-            link.IconLocation = Path.Combine(AppContext.BaseDirectory, "Assets", "ColorLink.ico");
-            link.Description = "用 ColorLink 发送到手机";
-            link.Save();
-        }
-    }
-
-    /// <summary>第一次运行时默认加上；以后每次启动顺手修正一下路径（程序挪了位置的话）</summary>
-    public static void Ensure()
+    /// <summary>每次启动核对一次。快捷方式每次重建，程序挪了位置也能用</summary>
+    public static void Sync()
     {
         try
         {
-            bool first = !Settings.Shared.GetBool("sendToInitialized", false);
-            if (first) Settings.Shared.SetBool("sendToInitialized", true);
-            if (first || Enabled) Enabled = true;
+            if (ContextMenuInstalled()) File.Delete(LinkPath);
+            else Create();
         }
         catch (Exception e)
         {
             AppLog.Write($"设置「发送到」菜单失败：{e.Message}");
         }
+    }
+
+    /// <summary>包名和发布者要和 tools/context-menu/AppxManifest.xml 里的一致；第一个参数留空表示当前用户</summary>
+    static bool ContextMenuInstalled() =>
+        new PackageManager().FindPackagesForUser("", "ColorLink.ContextMenu", "CN=ColorLink Dev").Any();
+
+    static void Create()
+    {
+        // WScript.Shell 是系统自带的 COM 组件，用它建快捷方式最省事
+        var type = Type.GetTypeFromProgID("WScript.Shell") ?? throw new InvalidOperationException("没有 WScript.Shell");
+        dynamic shell = Activator.CreateInstance(type)!;
+        dynamic link = shell.CreateShortcut(LinkPath);
+        link.TargetPath = Environment.ProcessPath;
+        link.Arguments = "--send";
+        link.IconLocation = Path.Combine(AppContext.BaseDirectory, "Assets", "ColorLink.ico");
+        link.Description = "用 ColorLink 发送到手机";
+        link.Save();
     }
 }
 
@@ -131,7 +126,7 @@ static class MenuPhoneName
 
     public static void Update(string? fullName)
     {
-        var name = fullName is { Length: > 0 } ? PanelWindow.ShortName(fullName) : null;
+        var name = fullName is { Length: > 0 } ? PhoneNames.Short(fullName) : null;
         if (name == _last) return;
         _last = name;
         try

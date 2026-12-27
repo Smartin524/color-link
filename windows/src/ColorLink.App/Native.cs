@@ -5,8 +5,7 @@ namespace ColorLink.App;
 /// <summary>用到的 Win32 接口</summary>
 static partial class Native
 {
-    public const int WM_NULL = 0x0000, WM_DESTROY = 0x0002, WM_SETTINGCHANGE = 0x001A, WM_CONTEXTMENU = 0x007B,
-        WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205, WM_APP = 0x8000;
+    public const int WM_NULL = 0x0000, WM_SETTINGCHANGE = 0x001A, WM_CONTEXTMENU = 0x007B, WM_APP = 0x8000;
     public const int NIN_SELECT = 0x0400, NIN_KEYSELECT = 0x0401;
     public const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIM_SETVERSION = 4;
     public const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4, NIF_SHOWTIP = 0x80;

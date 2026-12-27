@@ -28,8 +28,8 @@ sealed class RecentTile : Grid
 
         _hover.RowDefinitions.Add(new RowDefinition());
         _hover.RowDefinitions.Add(new RowDefinition());
-        var down = Half("下载", "", async () => await _link.SaveToDownloadsAsync(_item!) ? "已存" : null);
-        var copy = Half("复制", "", async () => await _link.CopyToClipboardAsync([_item!]) ? "已复制" : null);
+        var down = Half("下载", "", async () => (await _link.SaveToDownloadsAsync(_item!)).Ok ? "已存" : null);
+        var copy = Half("复制", "", async () => (await _link.CopyToClipboardAsync([_item!])).Ok ? "已复制" : null);
         SetRow(copy, 1);
         _hover.Children.Add(down);
         _hover.Children.Add(copy);
@@ -53,7 +53,7 @@ sealed class RecentTile : Grid
 
         PointerEntered += (_, _) => { if (_item is not null && !_busy) _hover.Visibility = Visibility.Visible; };
         PointerExited += (_, _) => _hover.Visibility = Visibility.Collapsed;
-        _link.PropertyChanged += (_, e) => { if (e.PropertyName == "Downloads") UpdateCheck(); };
+        _link.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(LinkController.Downloads)) UpdateCheck(); };
     }
 
     public MediaItem? Item

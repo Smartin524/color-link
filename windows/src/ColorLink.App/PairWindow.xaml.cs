@@ -61,13 +61,13 @@ public sealed partial class PairWindow : Window
         UpdateButton();
     }
 
-    void CodeBox_TextChanged(object sender, TextChangedEventArgs e) => UpdateButton();
+    void Input_TextChanged(object sender, TextChangedEventArgs e) => UpdateButton();
 
     void UpdateButton() =>
         PairButton.IsEnabled = !Busy.IsActive && CodeBox.Text.Trim().Length == 6 && CodeBox.Text.Trim().All(char.IsAsciiDigit)
                                && (SelectedPhone is not null || AddressBox.Text.Trim().Length > 0);
 
-    void CodeBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    void Input_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
         if (e.Key == VirtualKey.Enter && PairButton.IsEnabled) Pair_Click(sender, e);
     }

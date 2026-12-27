@@ -95,7 +95,7 @@
         <GridView x:Name="Grid" Grid.Row="2" Padding="12,0,12,12" SelectionMode="Extended" IsItemClickEnabled="False"
                   ItemTemplate="{StaticResource ThumbTemplate}"
                   ContainerContentChanging="Grid_ContainerContentChanging" DoubleTapped="Items_DoubleTapped"
-                  CanDragItems="True" DragItemsStarting="Grid_DragItemsStarting" KeyDown="Items_KeyDown"
+                  CanDragItems="True" DragItemsStarting="Grid_DragItemsStarting" DragItemsCompleted="Grid_DragItemsCompleted" KeyDown="Items_KeyDown"
                   ContextRequested="Items_ContextRequested">
             <GridView.ItemContainerStyle>
                 <Style TargetType="GridViewItem" BasedOn="{StaticResource DefaultGridViewItemStyle}">

@@ -4,7 +4,6 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using System.Text.RegularExpressions;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Windows.Storage;
@@ -83,13 +82,11 @@ public sealed partial class PanelWindow : Window
 
     void OnLinkChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(LinkController.Transfer) && _link.Transfer is { } t)
-            ShowOverlay(t, uploading: true);
-        else if (e.PropertyName is nameof(LinkController.Transfer) && !_dragging)
+        if (e.PropertyName is nameof(LinkController.Transfer))
         {
-            // 传完：收起提示，面板恢复原样（「发送到」/ 右键菜单发送不经过 Root_Drop，要在这里复原）
-            DropOverlay.Visibility = Visibility.Collapsed;
-            Body.Opacity = 1;
+            // 传完就收起提示（右键菜单发送不经过 Root_Drop，要在这里复原）
+            if (_link.Transfer is { } t) ShowOverlay(t, uploading: true);
+            else if (!_dragging) HideOverlay();
         }
         Refresh();
     }
@@ -167,19 +164,15 @@ public sealed partial class PanelWindow : Window
     void Refresh()
     {
         bool connected = _link.IsConnected;
-        // 接收时临时用电量一行显示进度
         TitleText.Text = _link.State switch
         {
-            LinkState.Connected => ShortName(_link.StateDetail),
+            LinkState.Connected => PhoneNames.Short(_link.StateDetail),
             LinkState.Connecting => "正在连接",
             LinkState.NeedsPairing => "待配对",
             LinkState.Paused => "已暂停",
             _ => "手机未连接",
         };
-        SubtitleText.Text = _link.ReceivingPercent is int percent ? $"正在接收文件 {percent}%"
-            : connected && _link.Info is { Battery: { } battery } info
-            ? $"{battery}%{(info.Charging == true ? " · 充电中" : "")}"
-            : "";
+        SubtitleText.Text = Subtitle();
         SubtitleText.Visibility = SubtitleText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         PhoneGlyph.Foreground = connected
             ? (Brush)Application.Current.Resources["ConnectedBrush"]
@@ -189,19 +182,21 @@ public sealed partial class PanelWindow : Window
         var dnd = _link.Dnd;
         DndButton.IsEnabled = dnd is not null;
         ToolTipService.SetToolTip(DndButton, dnd is null ? "需要手机开通知使用权" : dnd.Value.IsOn() ? $"免打扰：{dnd.Value.Title()}" : "免打扰");
-        if (dnd?.IsOn() == true) DndButton.Style = (Style)Application.Current.Resources["AccentCircleButton"];
-        else DndButton.Style = (Style)Application.Current.Resources["CircleButton"];
+        DndButton.Style = (Style)Application.Current.Resources[dnd?.IsOn() == true ? "AccentCircleButton" : "CircleButton"];
 
         Strip.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
         for (int i = 0; i < _tiles.Length; i++) _tiles[i].Item = i < _link.Recent.Count ? _link.Recent[i] : null;
     }
 
-    /// <summary>面板很窄：去掉品牌前缀和版本后缀，「OPPO Find X9 Ultra 卫星通信版」→「Find X9 Ultra」</summary>
-    internal static string ShortName(string name)
+    /// <summary>第二行平时是电量；接收进度、刚发生的事、要处理的问题依次优先</summary>
+    string Subtitle()
     {
-        var s = Regex.Replace(name.Trim(), @"^(OPPO|OnePlus|realme)\s+", "", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"\s+\S*版$", "");
-        return s.Length > 0 ? s : name;
+        if (_link.ReceivingPercent is { } percent) return $"正在接收文件 {percent}%";
+        if (_link.Notice is { } notice) return notice;
+        if (_link.Problem is { } problem) return problem.Text();
+        if (_link.State == LinkState.NeedsPairing) return $"发现 {PhoneNames.Short(_link.StateDetail)}，在「⋯」里配对";
+        if (!_link.IsConnected || _link.Info is not { Battery: { } battery } info) return "";
+        return $"{battery}%{(info.Charging == true ? " · 充电中" : "")}";
     }
 
     async void Dnd_Click(object sender, RoutedEventArgs e) => await _link.ToggleDndAsync();
@@ -249,6 +244,12 @@ public sealed partial class PanelWindow : Window
         Body.Opacity = 0.2;
     }
 
+    void HideOverlay()
+    {
+        DropOverlay.Visibility = Visibility.Collapsed;
+        Body.Opacity = 1;
+    }
+
     void Root_DragOver(object sender, DragEventArgs e)
     {
         bool ok = e.DataView.Contains(StandardDataFormats.StorageItems) || e.DataView.Contains(StandardDataFormats.Bitmap);
@@ -262,11 +263,7 @@ public sealed partial class PanelWindow : Window
     void Root_DragLeave(object sender, DragEventArgs e)
     {
         _dragging = false;
-        if (_link.Transfer is null)
-        {
-            DropOverlay.Visibility = Visibility.Collapsed;
-            Body.Opacity = 1;
-        }
+        if (_link.Transfer is null) HideOverlay();
     }
 
     async void Root_Drop(object sender, DragEventArgs e)
@@ -284,8 +281,7 @@ public sealed partial class PanelWindow : Window
         }
         AppLog.Write($"拖入 {paths.Count} 个文件");
         await _link.SendAsync(paths);
-        DropOverlay.Visibility = Visibility.Collapsed;
-        Body.Opacity = 1;
+        HideOverlay();
     }
 }
 
@@ -310,7 +306,8 @@ static class DropContent
             // 剪贴板 / 拖拽里的位图可能是 BMP，统一转成 PNG
             var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
             var pixels = await decoder.GetSoftwareBitmapAsync();
-            var sf = await StorageFile.GetFileFromPathAsync((await CreateEmpty(file)));
+            await File.WriteAllBytesAsync(file, []);
+            var sf = await StorageFile.GetFileFromPathAsync(file);
             using var output = await sf.OpenAsync(FileAccessMode.ReadWrite);
             var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, output);
             encoder.SetSoftwareBitmap(pixels);
@@ -318,11 +315,5 @@ static class DropContent
             paths.Add(file);
         }
         return paths;
-    }
-
-    static async Task<string> CreateEmpty(string path)
-    {
-        await File.WriteAllBytesAsync(path, []);
-        return path;
     }
 }

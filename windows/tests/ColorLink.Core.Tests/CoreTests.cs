@@ -17,6 +17,29 @@ public class NotificationTests
     }
 }
 
+public class DisplayRuleTests
+{
+    [Theory]
+    [InlineData("OPPO Find X9 Ultra 卫星通信版", "Find X9 Ultra")]
+    [InlineData("oppo Find X8 Ultra", "Find X8 Ultra")]
+    [InlineData("Pixel 12", "Pixel 12")]
+    [InlineData("OPPO", "OPPO")]
+    public void ShortensPhoneName(string name, string expected) => Assert.Equal(expected, PhoneNames.Short(name));
+
+    [Fact]
+    public void SortsByTakenThenModifiedThenAdded()
+    {
+        MediaItem[] items =
+        [
+            new() { Id = 1, Taken = 100, Modified = 900 },
+            new() { Id = 2, Modified = 300, Added = 950 },
+            new() { Id = 3, Added = 200 },
+            new() { Id = 4, Added = 200 },
+        ];
+        Assert.Equal(new long[] { 2, 4, 3, 1 }, items.NewestFirst().Select(i => i.Id));
+    }
+}
+
 public class VerificationCodeTests
 {
     [Theory]

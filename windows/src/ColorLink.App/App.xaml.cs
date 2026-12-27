@@ -8,11 +8,14 @@ namespace ColorLink.App;
 
 /// <summary>
 /// 托盘常驻程序：没有主窗口。左键点托盘图标弹出面板，右键弹出菜单。
-/// 启动参数：--background（开机自启，不弹窗）、--send 文件…（资源管理器「发送到」）。
+/// 启动参数：--background（开机自启，不弹窗）、--send 文件…（资源管理器右键菜单）。
 /// </summary>
 public partial class App : Application
 {
     public static new App? Current { get; private set; }
+
+    /// <summary>调试用：COLORLINK_DATA 指定单独的数据目录，并且不碰开机自启和右键菜单</summary>
+    static readonly string? SandboxDir = Environment.GetEnvironmentVariable("COLORLINK_DATA") is { Length: > 0 } dir ? dir : null;
 
     internal Platform Platform { get; } = new();
     LinkController? _link;
@@ -43,15 +46,13 @@ public partial class App : Application
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         // 关掉所有窗口也不退出，常驻托盘
         DispatcherShutdownMode = DispatcherShutdownMode.OnExplicitShutdown;
-        // 调试用：COLORLINK_DATA 指定单独的数据目录，并且不碰开机自启和「发送到」菜单
-        bool sandbox = Environment.GetEnvironmentVariable("COLORLINK_DATA") is { Length: > 0 } dataDir;
-        if (sandbox)
+        if (SandboxDir is not null)
         {
-            AppDirs.Root = Environment.GetEnvironmentVariable("COLORLINK_DATA")!;
+            AppDirs.Root = SandboxDir;
             AppDirs.Downloads = Path.Combine(AppDirs.Root, "Downloads");
         }
-        var launchArgs = string.Join(' ', Environment.GetCommandLineArgs().Skip(1));
-        AppLog.Write($"ColorLink 启动（{Environment.ProcessPath}），参数：{(launchArgs.Length > 0 ? launchArgs : "无")}");
+        var argv = Environment.GetCommandLineArgs().Skip(1).ToList();
+        AppLog.Write($"ColorLink 启动（{Environment.ProcessPath}），参数：{(argv.Count > 0 ? string.Join(' ', argv) : "无")}");
 
         Platform.SetUpNotifications();
         _link = new LinkController(Platform);
@@ -71,13 +72,12 @@ public partial class App : Application
         };
         UpdateTray();
         _session = new SessionWatcher(_link);
-        if (!sandbox)
+        if (SandboxDir is null)
         {
             Autostart.EnableOnFirstRun();
-            SendToShortcut.Ensure();
+            SendToShortcut.Sync();
         }
 
-        var argv = Environment.GetCommandLineArgs().Skip(1).ToList();
         if (argv.Contains("--background")) _quietUntil = DateTime.Now.AddSeconds(15);
         HandleCommandLine(argv, firstLaunch: true);
     }
@@ -109,9 +109,7 @@ public partial class App : Application
     void UpdateTray()
     {
         UpdateTrayTip();
-        // 沙盒调试时不动正式的右键菜单
-        if (Environment.GetEnvironmentVariable("COLORLINK_DATA") is not { Length: > 0 })
-            MenuPhoneName.Update(Link.Device?.Name ?? PairedStore.All().FirstOrDefault()?.Name);
+        if (SandboxDir is null) MenuPhoneName.Update(Link.PhoneName);
     }
 
     /// <summary>托盘右键菜单和面板「⋯」菜单共用</summary>
@@ -130,10 +128,9 @@ public partial class App : Application
         items.Add(new("短信验证码自动复制", () => Link.AutoCopyCodes = !Link.AutoCopyCodes, Link.AutoCopyCodes, Enabled: Link.MirrorNotifications));
         items.Add(new("不弹提醒", () => Link.QuietNotifications = !Link.QuietNotifications, Link.QuietNotifications));
         items.Add(new("开机自启", () => Toggle(() => Autostart.Enabled = !Autostart.Enabled), Autostart.Enabled));
-        items.Add(new("右键「发送到」菜单", () => Toggle(() => SendToShortcut.Enabled = !SendToShortcut.Enabled), SendToShortcut.Enabled));
         items.Add(TrayIcon.MenuItem.Separator);
         items.Add(new("配对手机…", ShowPair));
-        if (Link.Device is not null || PairedStore.All().Count > 0) items.Add(new("取消配对", Link.Forget));
+        if (Link.PhoneName is not null) items.Add(new("取消配对", Link.Forget));
         items.Add(TrayIcon.MenuItem.Separator);
         items.Add(new("导出诊断日志", () => _ = Link.ExportDiagnosticsAsync()));
         items.Add(new("退出 ColorLink", Quit));
@@ -175,7 +172,7 @@ public partial class App : Application
         if (files is { Count: > 0 }) await SendWithFeedbackAsync(files.Select(f => f.Path).ToList());
     }
 
-    /// <summary>发送文件，并用面板显示进度（「发送到」菜单走这里）</summary>
+    /// <summary>发送文件，并用面板显示进度（右键菜单走这里）</summary>
     async Task SendWithFeedbackAsync(List<string> paths)
     {
         if (paths.Count == 0) return;
@@ -185,8 +182,8 @@ public partial class App : Application
             return;
         }
         Panel.ShowPanel(_tray!);
-        await Link.SendAsync(paths);
-        if (!Panel.IsShown) Platform.Notify(Link.LastEvent ?? "已发送到手机", string.Join("、", paths.Select(Path.GetFileName).Take(3)));
+        var outcome = await Link.SendAsync(paths);
+        if (!Panel.IsShown && outcome is not null) Platform.Notify(outcome.Text, string.Join("、", paths.Select(Path.GetFileName).Take(3)));
     }
 
     void HandleCommandLine(List<string> args, bool firstLaunch)
@@ -195,7 +192,7 @@ public partial class App : Application
         if (send >= 0)
         {
             var files = args.Skip(send + 1).Where(File.Exists).ToList();
-            AppLog.Write($"「发送到」：{files.Count} 个文件");
+            AppLog.Write($"右键菜单发送：{files.Count} 个文件");
             // 刚启动时手机可能还没连上，等一会儿
             _ = Task.Run(async () =>
             {
