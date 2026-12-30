@@ -265,17 +265,16 @@ object LinkCore {
     }
 
     /** 换了 Wi-Fi 或者重新连上时重新广播，否则 Mac 可能还在找旧地址。 */
+    @Suppress("DEPRECATION")
     private fun watchNetwork() {
         val cm = app.getSystemService(ConnectivityManager::class.java)
+        // 注册后系统会把已经连着的 Wi-Fi 立刻报一次，那不算换网络
+        val connected = cm.allNetworks.filter { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
         val cb = object : ConnectivityManager.NetworkCallback() {
-            private var first = true
             override fun onAvailable(network: Network) {
                 // 网卡地址要过一会儿才就绪，稍后再判断有没有局域网
                 handler.postDelayed({ BleWake.update(app) }, 1_000)
-                if (first) {
-                    first = false
-                    return
-                }
+                if (network in connected) return
                 handler.postDelayed({
                     if (!running) return@postDelayed
                     unregisterNsd()
