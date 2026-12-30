@@ -116,8 +116,9 @@ final class LinkController: ObservableObject {
 
         browser.onChange = { [weak self] phones in
             Task { @MainActor in
-                self?.discovered = phones
-                self?.wake()
+                guard let self, phones != self.discovered else { return }
+                self.discovered = phones
+                self.wake()
             }
         }
         // 录演示视频用（--demo）：只连指定的模拟手机，不搜索、不广播蓝牙、不发通知，免得弹出系统权限框
@@ -302,6 +303,7 @@ final class LinkController: ObservableObject {
                 } else {
                     state = .searching
                 }
+                if discovered.isEmpty, !Self.demo { browser.start() }
                 if pairedIDs.isEmpty {
                     await pause(30)
                 } else {

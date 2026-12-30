@@ -20,6 +20,8 @@ public final class PhoneBrowser: @unchecked Sendable {
 
     public init() {}
 
+    /// 再调一次就是从头找起。一直没找到时要这样做：系统每问一次就把间隔拉长到三倍（1、3、9、27 秒……），
+    /// 手机恰好没听到最初那几次的话，后面要等很久才会再问
     public func start() {
         queue.async { self.startLocked() }
     }
